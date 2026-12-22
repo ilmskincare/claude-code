@@ -19,6 +19,7 @@ from .parsers import (
     SUBJECT_PARSERS,
     parse_bigy_private_variants,
     parse_ftdna_snp_results,
+    parse_ftdna_ystr_panel,
     UnknownFormat,
     detect_format,
 )
@@ -63,6 +64,21 @@ def ingest_directory(
                 audit.record("ingest_note", file=path.name, note=note)
         elif fmt in SEGMENT_PARSERS:
             segment_maps.append(SEGMENT_PARSERS[fmt](path, kit_id, config))
+        elif fmt == "ftdna_ystr_panel":
+            markers, provenance = parse_ftdna_ystr_panel(path, kit_id=kit_id)
+            null = [k for k, v in markers.items() if isinstance(v, Missing)]
+            dataset.meta.setdefault("subject", {})["ystr_panel"] = {
+                "markers": len(markers),
+                "null_markers": null,
+                "values": {
+                    k: list(v) for k, v in markers.items() if not isinstance(v, Missing)
+                },
+                "source_file": provenance.source_file.name,
+                "kit_id": kit_id,
+            }
+            audit.record(
+                "subject_ystr_panel", file=path.name, markers=len(markers), null=len(null)
+            )
         elif fmt == "ftdna_snp_results":
             calls, provenance = parse_ftdna_snp_results(path, kit_id=kit_id)
             positive = sorted(k for k, v in calls.items() if v.lower() == "positive")

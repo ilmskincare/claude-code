@@ -103,6 +103,15 @@ SIGNATURES: dict[str, dict[str, Any]] = {
         "platform": Platform.FTDNA,
         "level": "bigy",
     },
+    "ftdna_ystr_panel": {
+        # The subject's OWN haplotype, markers as columns and one value row.
+        # A null marker is exported as "-": that is a failed read, not a zero
+        # repeat count, and the two must never be conflated.
+        "required": {"dys393", "dys390", "dys19", "dys391"},
+        "any": {"dys385", "dys389i", "dys389ii", "dys392", "dys426", "dys388"},
+        "platform": Platform.FTDNA,
+        "level": "subject",
+    },
     "ftdna_snp_results": {
         # The subject's own SNP calls. FTDNA exports DERIVED calls only, so a
         # SNP's absence means "not positive", never "negative": the engine must
@@ -482,6 +491,7 @@ SEGMENT_PARSERS: dict[str, Callable[[Path, str, Any], dict[str, list[Segment]]]]
 SUBJECT_PARSERS: dict[str, str] = {
     "bigy_private_variants": "private_variants",
     "ftdna_snp_results": "snp_calls",
+    "ftdna_ystr_panel": "ystr_panel",
 }
 
 
@@ -533,3 +543,45 @@ def parse_ftdna_snp_results(
             continue
         calls[name] = (_col(row, "testresults") or "").strip()
     return calls, provenance
+
+
+def parse_ftdna_ystr_panel(
+    path: Path, *, kit_id: str
+) -> tuple[dict[str, tuple[int, ...] | Missing], Provenance]:
+    """Read the subject's own Y-STR haplotype from a wide one-row export.
+
+    Markers are columns and there is a single value row, so this is the one
+    format the engine reads across rather than down. Values come in three
+    shapes and the difference matters:
+
+      "13"           a single repeat count
+      "15-15-17-17"  a multi-copy marker: several values at one locus
+      "-"            a NULL marker: the assay failed or the region is deleted
+
+    A null is recorded as Missing, never as 0. A zero would be a real repeat
+    count and would corrupt any genetic distance computed from it, so the
+    distinction is enforced rather than left to a convention.
+    """
+    provenance = _provenance(
+        path, Platform.FTDNA, "ftdna_ystr_panel", notes=f"subject kit {kit_id}"
+    )
+    delimiter = sniff_delimiter(path)
+    with path.open("r", encoding="utf-8-sig", newline="") as fh:
+        rows = list(csv.reader(fh, delimiter=delimiter))
+    if len(rows) < 2:
+        raise FormatError(f"{path.name}: a Y-STR panel needs a header row and a value row")
+
+    markers: dict[str, tuple[int, ...] | Missing] = {}
+    for name, raw in zip(rows[0], rows[1]):
+        name = name.strip()
+        value = (raw or "").strip()
+        if not name:
+            continue
+        if value in ("", "-"):
+            markers[name] = Missing(Reason.NOT_SUPPLIED, "null marker: no repeat count read")
+            continue
+        try:
+            markers[name] = tuple(int(part) for part in value.split("-"))
+        except ValueError:
+            markers[name] = Missing(Reason.UNPARSEABLE, f"unreadable repeat value {value!r}")
+    return markers, provenance

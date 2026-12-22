@@ -30,6 +30,7 @@ EXPECTED_FORMATS = {
     "bigy_match_list.csv": "bigy_match_list",
     "bigy_private_variants.csv": "bigy_private_variants",
     "ftdna_snp_results.csv": "ftdna_snp_results",
+    "ftdna_ystr_panel.csv": "ftdna_ystr_panel",
     "pedigree.ged": "gedcom",
 }
 
@@ -245,3 +246,37 @@ def test_snp_results_are_not_mistaken_for_a_match_list(fixtures):
     assert "ftdna_snp_results" in SUBJECT_PARSERS
     assert "ftdna_snp_results" not in MATCH_PARSERS
     assert "ftdna_snp_results" not in SEGMENT_PARSERS
+
+
+def test_a_null_str_marker_is_missing_and_never_zero(fixtures):
+    """"-" means the assay failed. Zero is a real repeat count.
+
+    Conflating them would feed a false repeat value into any genetic distance
+    computed from the haplotype, so the two are kept apart explicitly.
+    """
+    from ajdna.missing import Missing
+    from ajdna.parsers import parse_ftdna_ystr_panel
+
+    markers, _ = parse_ftdna_ystr_panel(fixtures / "ftdna_ystr_panel.csv", kit_id="KITY")
+    assert isinstance(markers["DYS425"], Missing)
+    assert markers["DYS393"] == (99,)
+
+
+def test_multi_copy_markers_keep_every_value(fixtures):
+    """A locus with several copies is not a single number, nor their sum."""
+    from ajdna.parsers import detect_format, parse_ftdna_ystr_panel
+
+    path = fixtures / "ftdna_ystr_panel.csv"
+    assert detect_format(path) == "ftdna_ystr_panel"
+    markers, _ = parse_ftdna_ystr_panel(path, kit_id="KITY")
+    assert markers["DYS385"] == (90, 91)
+    assert markers["DYS464"] == (80, 80, 81, 81)
+
+
+def test_the_subject_panel_is_not_treated_as_a_match(fixtures):
+    """It is one man's haplotype, so it must not reach the match path."""
+    from ajdna.parsers import MATCH_PARSERS, SEGMENT_PARSERS, SUBJECT_PARSERS
+
+    assert "ftdna_ystr_panel" in SUBJECT_PARSERS
+    assert "ftdna_ystr_panel" not in MATCH_PARSERS
+    assert "ftdna_ystr_panel" not in SEGMENT_PARSERS
