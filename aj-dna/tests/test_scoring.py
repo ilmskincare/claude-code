@@ -501,3 +501,76 @@ def test_pedsim_output_matches_the_analytic_expectation(reference, config, audit
     assert result.backend_used == "simulate"
     analytic = path(2, 2).coefficient * config.float_("genome.total_cm")
     assert result.total.mean == pytest.approx(analytic, rel=0.15)
+
+
+# ------------------------------------------- cross-pair predictions
+
+
+def _cross_pair_yaml(tmp_path, cm, between='[Someone, Another]'):
+    p = tmp_path / "cross.yaml"
+    p.write_text(
+        "hypotheses:\n"
+        "  - hypothesis_id: X\n"
+        "    paths:\n"
+        "      - common_ancestors: [A1, A2]\n"
+        "        subject_generations: 2\n"
+        "        match_generations: 3\n"
+        "        sexes: [M, F, F, M, F]\n"
+        "    predictions:\n"
+        "      - tester_id: PAIR\n"
+        f"        observed_total_cm: {cm}\n"
+        f"        between: {between}\n"
+    )
+    return p
+
+
+def test_a_prediction_can_name_a_pair_the_subject_is_not_in(tmp_path):
+    """Under endogamy a pedigree must fit every pair in it, not only the
+    pairs holding the subject."""
+    h = load_hypotheses(_cross_pair_yaml(tmp_path, 107))[0]
+    prediction = h.predictions[0]
+    assert prediction.is_cross_pair
+    assert prediction.observed_total_cm == 107
+    assert prediction.between == ("Someone", "Another")
+
+
+def test_a_figure_without_a_pair_is_refused(tmp_path):
+    """A figure for a pair must name the pair, or no report can say whose
+    relationship was tested."""
+    p = tmp_path / "bad.yaml"
+    p.write_text(
+        "hypotheses:\n  - hypothesis_id: X\n    paths:\n"
+        "      - common_ancestors: [A1, A2]\n        subject_generations: 2\n"
+        "        match_generations: 3\n        sexes: [M, F, F, M, F]\n"
+        "    predictions:\n      - tester_id: PAIR\n        observed_total_cm: 107\n"
+    )
+    with pytest.raises(HypothesisError, match="without `between`"):
+        load_hypotheses(p)
+
+
+def test_a_pair_without_a_figure_is_refused(tmp_path):
+    p = tmp_path / "bad2.yaml"
+    p.write_text(
+        "hypotheses:\n  - hypothesis_id: X\n    paths:\n"
+        "      - common_ancestors: [A1, A2]\n        subject_generations: 2\n"
+        "        match_generations: 3\n        sexes: [M, F, F, M, F]\n"
+        "    predictions:\n      - tester_id: PAIR\n        between: [A, B]\n"
+    )
+    with pytest.raises(HypothesisError, match="without observed_total_cm"):
+        load_hypotheses(p)
+
+
+def test_negative_sharing_is_refused(tmp_path):
+    with pytest.raises(HypothesisError, match="not negative"):
+        load_hypotheses(_cross_pair_yaml(tmp_path, -5))
+
+
+def test_between_takes_exactly_two_names(tmp_path):
+    with pytest.raises(HypothesisError, match="exactly two names"):
+        load_hypotheses(_cross_pair_yaml(tmp_path, 107, between="[One, Two, Three]"))
+
+
+def test_an_ordinary_prediction_is_not_a_cross_pair(tmp_path):
+    h = load_hypotheses(_yaml_path(tmp_path, "[A1, A2]"))[0]
+    assert not h.predictions[0].is_cross_pair
+    assert h.predictions[0].observed_total_cm is None

@@ -23,7 +23,7 @@ from .hypothesis import DescentPath, Hypothesis
 from .identity import assert_all_identity_free
 from .missing import Missing, Reason, is_missing, render
 from .reference import Distribution, ReferenceSet
-from .types import Band, Match, Sex, Verdict
+from .types import Band, Match, Sex, Verdict, Platform, Side
 
 
 @dataclass(frozen=True)
@@ -511,6 +511,44 @@ def score_hypothesis(
     skipped: list[str] = []
 
     for prediction in hypothesis.predictions:
+        if prediction.is_cross_pair:
+            # A claim about two people other than the subject. There is no row
+            # for such a pair in the subject's own match list, so one is built
+            # from the figure given. It is banded DEGRADED because a figure
+            # quoted from a shared-match list carries no longest segment, and
+            # spec 3.3 forbids inventing one.
+            left, right = prediction.between or (prediction.tester_id, "?")
+            tester_scores.append(
+                score_tester(
+                    Match(
+                        match_id=prediction.tester_id,
+                        kit_id=prediction.tester_id,
+                        provenance=None,
+                        platform=Platform.ANCESTRY,
+                        total_cm=float(prediction.observed_total_cm),
+                        longest_segment_cm=Missing(
+                            Reason.PLATFORM_LACKS_FIELD,
+                            detail="a cross-pair figure carries no longest segment",
+                        ),
+                        confidence_band=Band.DEGRADED,
+                        side=Side.UNASSIGNED,
+                    ),
+                    prediction.effective_paths(hypothesis.paths),
+                    backend,
+                    config,
+                    audit,
+                    hypothesis_id=hypothesis.hypothesis_id,
+                    endogamy_baseline=endogamy_baseline,
+                )
+            )
+            audit.record(
+                "cross_pair_scored",
+                hypothesis=hypothesis.hypothesis_id,
+                pair=f"{left} x {right}",
+                observed_total_cm=float(prediction.observed_total_cm),
+                note="pair does not include the subject",
+            )
+            continue
         match = by_id.get(prediction.tester_id)
         if match is None:
             skipped.append(f"{prediction.tester_id}: not in the paternal pool")

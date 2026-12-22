@@ -70,10 +70,28 @@ class DescentPath:
 
 @dataclass(frozen=True)
 class Prediction:
-    """A tester this hypothesis makes a claim about."""
+    """A tester this hypothesis makes a claim about.
+
+    Normally the claim is about the subject and one match, and the observed
+    sharing is read from that match's row. ``observed_total_cm`` instead states
+    the sharing between TWO OTHER people, named in ``between``, so a hypothesis
+    can be tested on a pair the subject is not part of.
+
+    That matters under endogamy, where a pedigree has to fit every pair in it,
+    not only the pairs the subject sits in. A documented pedigree that predicts
+    1C1R between two of its own members, who in fact share a quarter of that,
+    is wrong whatever it predicts about the subject -- and nothing about the
+    subject's own matches would show it.
+    """
 
     tester_id: str
     paths: tuple[DescentPath, ...] = ()
+    observed_total_cm: float | None = None
+    between: tuple[str, str] | None = None
+
+    @property
+    def is_cross_pair(self) -> bool:
+        return self.observed_total_cm is not None
 
     def effective_paths(self, hypothesis_paths: Sequence[DescentPath]) -> tuple[DescentPath, ...]:
         return self.paths if self.paths else tuple(hypothesis_paths)
@@ -178,6 +196,40 @@ def _path_from_dict(raw: dict[str, Any], hypothesis_id: str) -> DescentPath:
     )
 
 
+def _cross_pair_cm(raw: dict, hypothesis_id: str) -> float | None:
+    """The sharing between two people other than the subject, if stated."""
+    if "observed_total_cm" not in raw:
+        return None
+    value = float(raw["observed_total_cm"])
+    if value < 0:
+        raise HypothesisError(
+            f"{hypothesis_id}: observed_total_cm is {value:g}; shared DNA is not negative"
+        )
+    if "between" not in raw:
+        raise HypothesisError(
+            f"{hypothesis_id}: a prediction gives observed_total_cm without "
+            "`between`. A figure for a pair must name the pair, or the report "
+            "cannot say whose relationship was tested."
+        )
+    return value
+
+
+def _cross_pair_between(raw: dict, hypothesis_id: str) -> tuple[str, str] | None:
+    if "between" not in raw:
+        return None
+    pair = raw["between"]
+    if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+        raise HypothesisError(
+            f"{hypothesis_id}: `between` takes exactly two names, got {pair!r}"
+        )
+    if "observed_total_cm" not in raw:
+        raise HypothesisError(
+            f"{hypothesis_id}: a prediction names `between` without "
+            "observed_total_cm, so there is no figure to test it against."
+        )
+    return (str(pair[0]), str(pair[1]))
+
+
 def load_hypotheses(path: Path) -> list[Hypothesis]:
     raw = yaml.safe_load(path.read_text(encoding="utf-8"))
     if isinstance(raw, dict) and "hypotheses" in raw:
@@ -199,6 +251,8 @@ def load_hypotheses(path: Path) -> list[Hypothesis]:
             Prediction(
                 tester_id=str(p["tester_id"]),
                 paths=tuple(_path_from_dict(q, hid) for q in p.get("paths", ())),
+                observed_total_cm=_cross_pair_cm(p, hid),
+                between=_cross_pair_between(p, hid),
             )
             for p in item.get("predictions", ())
         )
