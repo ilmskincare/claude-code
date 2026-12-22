@@ -16,6 +16,7 @@ from ajdna.parsers import (
     SIGNATURES,
     UnknownFormat,
     detect_format,
+    parse_bigy_match_list_ftdna,
 )
 from ajdna.types import Platform, Sex
 
@@ -28,6 +29,7 @@ EXPECTED_FORMATS = {
     "ftdna_chromosome_browser.csv": "ftdna_chromosome_browser",
     "ftdna_advanced_matching.csv": "ftdna_advanced_matching",
     "bigy_match_list.csv": "bigy_match_list",
+    "bigy_match_list_ftdna.csv": "bigy_match_list_ftdna",
     "bigy_private_variants.csv": "bigy_private_variants",
     "ftdna_snp_results.csv": "ftdna_snp_results",
     "ftdna_ystr_panel.csv": "ftdna_ystr_panel",
@@ -44,6 +46,41 @@ def test_every_signature_has_a_fixture(fixtures):
     )
     for name in EXPECTED_FORMATS:
         assert (fixtures / name).is_file(), f"missing fixture {name}"
+
+
+def test_ftdna_bigy_export_parses_without_a_shared_variant_count(fixtures, config):
+    """FTDNA's own Big Y export has no shared-variant column at all, so the
+    generic signature could never match it and real files were skipped."""
+    result = parse_bigy_match_list_ftdna(
+        fixtures / "bigy_match_list_ftdna.csv", "KIT1", config
+    )
+    assert len(result.bigy) == 3
+    assert all(is_missing(m.shared_variants) for m in result.bigy)
+    assert [str(m.terminal_haplogroup) for m in result.bigy] == [
+        "R-TEST1001", "R-TEST1002", "R-TEST2000"
+    ]
+
+
+def test_the_non_matching_column_is_a_list_and_is_counted_not_read(fixtures, config):
+    """Non_Matching_Known_SNPs names the SNPs; it is not already a number.
+    "X" means not available, and must not become a count at all."""
+    result = parse_bigy_match_list_ftdna(
+        fixtures / "bigy_match_list_ftdna.csv", "KIT1", config
+    )
+    counts = [m.non_matching_variants for m in result.bigy]
+    # "X" is FTDNA for not available, not zero: reading it as 0 would make that
+    # man the closest match in the set at a TMRCA of 0 years.
+    assert is_missing(counts[0])
+    assert counts[1:] == [3, 5]
+
+
+def test_the_raw_count_caveat_is_recorded(fixtures, config):
+    """The subject's own private variants sit in every match's list, so the
+    counts are raw. Saying so is the difference between a number and a lie."""
+    result = parse_bigy_match_list_ftdna(
+        fixtures / "bigy_match_list_ftdna.csv", "KIT1", config
+    )
+    assert any("private variants" in n for n in result.notes)
 
 
 @pytest.mark.parametrize("filename,expected", sorted(EXPECTED_FORMATS.items()))

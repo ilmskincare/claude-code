@@ -103,6 +103,16 @@ SIGNATURES: dict[str, dict[str, Any]] = {
         "platform": Platform.FTDNA,
         "level": "bigy",
     },
+    # FTDNA's own Big Y match export, as the website hands it over. It carries
+    # no shared-variant count at all -- only the SNPs a match differs on -- so
+    # the signature above could never match it and a real 60-match file was
+    # skipped as unrecognised. Kept separate rather than loosening that one.
+    "bigy_match_list_ftdna": {
+        "required": {"haplogroup", "nonmatchingknownsnps"},
+        "any": {"bigystrdifference", "paternalancestor", "y111geneticdistance"},
+        "platform": Platform.FTDNA,
+        "level": "bigy",
+    },
     "ftdna_ystr_panel": {
         # The subject's OWN haplotype, markers as columns and one value row.
         # A null marker is exported as "-": that is a failed read, not a zero
@@ -489,6 +499,80 @@ def parse_bigy_match_list(path: Path, kit_id: str, config) -> ParseResult:
     )
 
 
+def parse_bigy_match_list_ftdna(path: Path, kit_id: str, config) -> ParseResult:
+    """FTDNA's Big Y match export.
+
+    Two differences from the generic layout. There is no shared-variant count,
+    so it stays Missing rather than being inferred. And ``Non_Matching_Known_SNPs``
+    is a LIST of SNP names, not a number: the count is derived by splitting it.
+    "X" in that column means no named differences.
+
+    The subject's own private variants appear at the end of every match's list,
+    because a variant unique to him differs from everyone. They inflate each
+    count by the same constant and are subtracted at the ydna stage, where the
+    private-variant file is in scope; the note below records that.
+    """
+    out: list[BigYMatch] = []
+    identities: list[IdentityRecord] = []
+    for index, row in enumerate(_normalised_rows(path)):
+        name = _col(row, "fullname", "name") or ""
+        match_id = _col(row, "matchid", "kit", "kitnumber") or f"BY{index + 1:04d}"
+        raw = (_col(row, "nonmatchingknownsnps") or "").strip()
+        if not raw or raw.upper() == "X":
+            # "X" is FTDNA for not available, NOT for zero. The same export
+            # writes "X" in Y111_Genetic_Distance for a man who has no Y111
+            # test, and the one row carrying it here also reports a STR
+            # difference of 9 of 629 -- nobody's idea of an identical match.
+            # Reading it as 0 made that man the closest match in the set at a
+            # TMRCA of 0 years, which is a fabricated number, not a cautious
+            # one (spec 3.3).
+            non_matching: int | Missing = Missing(
+                Reason.NOT_SUPPLIED,
+                detail=(
+                    "FTDNA wrote 'X' for the non-matching SNP list, which means "
+                    "not available, not zero"
+                ),
+            )
+        else:
+            non_matching = len([s for s in raw.split(",") if s.strip()])
+        out.append(
+            BigYMatch(
+                match_id=match_id,
+                shared_variants=Missing(
+                    Reason.PLATFORM_LACKS_FIELD,
+                    detail="FTDNA's Big Y match export carries no shared-variant count",
+                ),
+                non_matching_variants=non_matching,
+                terminal_haplogroup=(
+                    _col(row, "haplogroup", "terminalhaplogroup")
+                    or Missing(Reason.NOT_RESOLVED, detail="no haplogroup in export")
+                ),
+                provenance=_provenance(path, Platform.FTDNA, "bigy_match_list_ftdna"),
+            )
+        )
+        identities.append(
+            IdentityRecord(
+                match_id=match_id,
+                display_name=name,
+                surnames=tuple(
+                    s.strip()
+                    for s in (_col(row, "paternalancestor") or "").split(",")
+                    if s.strip()
+                ),
+            )
+        )
+    return ParseResult(
+        bigy=tuple(out),
+        identities=tuple(identities),
+        fmt="bigy_match_list_ftdna",
+        source_file=path,
+        notes=(
+            "non-matching counts are raw: the subject's own private variants "
+            "appear in every match's list and are not subtracted here",
+        ),
+    )
+
+
 MATCH_PARSERS: dict[str, Callable[[Path, str, Any], ParseResult]] = {
     "gedmatch_one_to_many": parse_gedmatch_one_to_many,
     "ancestry_match_export": parse_ancestry_match_export,
@@ -496,6 +580,7 @@ MATCH_PARSERS: dict[str, Callable[[Path, str, Any], ParseResult]] = {
     "ftdna_family_finder": parse_ftdna_family_finder,
     "ftdna_advanced_matching": parse_ftdna_advanced_matching,
     "bigy_match_list": parse_bigy_match_list,
+    "bigy_match_list_ftdna": parse_bigy_match_list_ftdna,
 }
 
 SEGMENT_PARSERS: dict[str, Callable[[Path, str, Any], dict[str, list[Segment]]]] = {

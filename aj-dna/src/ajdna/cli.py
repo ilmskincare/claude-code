@@ -40,7 +40,13 @@ from .report import (
 from .scoring import make_backend, rank, score_hypothesis
 from .store import Dataset, load, save
 from .types import Band, ClusterStatus, Conflict, Side
-from .ydna import bigy_assessment, haplogroup_assessment, str_report, surname_test
+from .ydna import (
+    bigy_assessment,
+    derive_terminal_branch,
+    haplogroup_assessment,
+    str_report,
+    surname_test,
+)
 
 STAGES = (
     "ingest", "phasing", "normalise", "filter", "cluster", "score", "ydna", "annotate", "report",
@@ -57,14 +63,26 @@ and are refused in code.
 """
 
 
-def _latest_stage(config: Config, *, require: str | None = None) -> str:
+def _latest_stage(
+    config: Config, *, require: str | None = None, before: str | None = None
+) -> str:
     """The most recent checkpoint on disk, optionally one carrying a meta key.
 
     Stages carry their predecessors' metadata forward, so the latest checkpoint
     holds the Y-DNA and Litvak results as well as the scores. Reading a fixed
     stage name instead would silently drop whichever stages ran after it.
+
+    ``before`` caps the search below a named stage, and a stage that writes its
+    own checkpoint MUST pass its own name. Without it the search runs the whole
+    list backwards and finds that stage's output from an EARLIER run, which is
+    later in STAGES than its real input: the stage then feeds on itself and a
+    re-run cannot shift it. That is not hypothetical. The ydna stage sat on a
+    stale 3-record file while every upstream stage was re-run around it with 60.
     """
-    for stage in reversed(STAGES):
+    stages = STAGES
+    if before is not None:
+        stages = STAGES[: STAGES.index(before)]
+    for stage in reversed(stages):
         path = config.work_dir() / f"{stage}.json"
         if not path.is_file():
             continue
@@ -292,19 +310,39 @@ def cmd_ydna(args) -> int:
     config = Config.load(args.config)
     audit = _audit_for(config)
     reference = _load_reference(config, audit)
-    stage = _latest_stage(config)
+    stage = _latest_stage(config, before="ydna")
     dataset = load(config.work_dir(), stage)
     audit.record("ydna_source", stage=stage)
     register = _register_from(dataset)
     annotator = Annotator.from_config(config)
 
     report = str_report(dataset.ystr, config, audit) if dataset.ystr else None
-    subject_haplogroup: str | Missing = (
-        args.haplogroup
-        if args.haplogroup
-        else Missing(Reason.NOT_TESTED,
-                     detail="no --haplogroup given for the subject")
-    )
+    # An explicit --haplogroup wins. Failing that, try to derive the branch from
+    # the subject's own positive SNP calls and the branches his Big Y matches sit
+    # on. That is computed from supplied files on every run, so it is not the
+    # hard-coded branch-to-clade mapping spec 7 forbids. Deriving nothing leaves
+    # it BLANK rather than guessing (spec 3.3).
+    derived = None
+    if not args.haplogroup:
+        derived = derive_terminal_branch(
+            dataset.meta.get("subject", {}).get("snp_calls", {}).get("positive", ()),
+            dataset.bigy,
+            audit,
+        )
+    subject_haplogroup: str | Missing
+    if args.haplogroup:
+        subject_haplogroup = args.haplogroup
+    elif derived is not None:
+        subject_haplogroup = derived.name
+    else:
+        subject_haplogroup = Missing(
+            Reason.NOT_TESTED,
+            detail=(
+                "no --haplogroup given, and no branch could be derived: no "
+                "branch carried by a Big Y match is named for a SNP the "
+                "subject called positive"
+            ),
+        )
     assessment = haplogroup_assessment(subject_haplogroup, reference, config, audit)
     bigy = bigy_assessment(dataset.bigy, subject_haplogroup, config, audit)
     surnames = [
@@ -315,6 +353,11 @@ def cmd_ydna(args) -> int:
     path = write_ydna_report(config.out_dir(), report, assessment, bigy, surnames)
     dataset.meta["ydna"] = {
         "haplogroup": render(subject_haplogroup),
+        "haplogroup_source": (
+            "supplied with --haplogroup" if args.haplogroup
+            else derived.basis if derived is not None
+            else "BLANK"
+        ),
         "discriminating_power_bits": render(assessment.discriminating_power_bits, places=3),
         "str_pattern_detected": report.pattern.detected if report else False,
         "surnames_tested": [s.stem for s in surnames],
@@ -371,7 +414,7 @@ def cmd_report(args) -> int:
     config = Config.load(args.config)
     audit = _audit_for(config)
     reference = _load_reference(config, audit)
-    stage = _latest_stage(config, require="scores")
+    stage = _latest_stage(config, require="scores", before="report")
     dataset = load(config.work_dir(), stage)
     audit.record("report_source", stage=stage, meta_keys=sorted(dataset.meta))
     register = _register_from(dataset)

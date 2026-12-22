@@ -7,6 +7,7 @@ consistent with a given male line?
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any, Sequence
 
@@ -139,6 +140,104 @@ class HaplogroupAssessment:
     discriminating_power_bits: float | Missing
     terminal_branch: str | Missing
     statement: str
+
+
+@dataclass(frozen=True)
+class DerivedBranch:
+    """A terminal branch worked out from the subject's own files."""
+
+    name: str
+    snp: str
+    carriers: int
+    candidates: tuple[tuple[str, int], ...]
+    basis: str
+
+
+def derive_terminal_branch(
+    positive_calls: Sequence[str],
+    bigy: Sequence[BigYMatch],
+    audit: AuditLog | None = None,
+) -> DerivedBranch | None:
+    """Work out the subject's terminal branch from data he supplied.
+
+    Spec 7 forbids a hard-coded branch-to-clade mapping, and rightly: a shipped
+    table goes stale and then states a wrong clade confidently. That left the
+    haplogroup BLANK unless the subject already knew it and passed
+    --haplogroup, which is the one thing a person testing to find out does not
+    have. Nothing in spec 7 forbids DERIVING the branch from the subject's own
+    files, which is what this does, afresh on every run.
+
+    Two inputs, both supplied by the user:
+
+    - the SNPs his own test called positive;
+    - the branch names his Big Y matches sit on.
+
+    A branch he is positive for and that his matches also occupy is a branch he
+    is on. Of those, the most specific is taken to be the one with the FEWEST
+    carriers among his matches, because a subclade's members are a subset of
+    its parent's. That inference needs the match set to be a fair sample of the
+    branch, which is why the full candidate list and each carrier count travel
+    with the answer rather than just the winner.
+
+    Returns None when the two inputs do not overlap. None is not R-M269: a
+    guess is worse than BLANK.
+    """
+    positive = {str(c).strip().upper() for c in positive_calls if str(c).strip()}
+    if not positive:
+        return None
+
+    carriers: Counter[str] = Counter()
+    for match in bigy:
+        name = match.terminal_haplogroup
+        if name is None or is_missing(name):
+            continue
+        carriers[str(name).strip()] += 1
+
+    candidates: list[tuple[str, str, int]] = []
+    for name, count in carriers.items():
+        # "R-S1234" -> "S1234". A branch is named for its defining SNP, so the
+        # part after the haplogroup letter is what to look for in the calls.
+        snp = name.split("-", 1)[1].strip().upper() if "-" in name else name.strip().upper()
+        if snp in positive:
+            candidates.append((name, snp, count))
+
+    if not candidates:
+        if audit is not None:
+            audit.record(
+                "terminal_branch_underived",
+                positive_calls=len(positive),
+                branches_seen=len(carriers),
+                reason=(
+                    "no branch carried by a Big Y match is named for a SNP the "
+                    "subject called positive, so no branch can be derived"
+                ),
+            )
+        return None
+
+    # Fewest carriers first; the branch name breaks ties so a run is repeatable.
+    candidates.sort(key=lambda c: (c[2], c[0]))
+    name, snp, count = candidates[0]
+    ranked = tuple((n, c) for n, _, c in candidates)
+    basis = (
+        f"derived, not supplied: {snp} is positive in the subject's own SNP "
+        f"results and {count} of his Big Y matches sit on {name}. Of the "
+        f"{len(candidates)} branch(es) he is positive for, this one has the "
+        "fewest carriers among his matches and is therefore taken as the most "
+        "specific. A subclade's members are a subset of its parent's, so that "
+        "ordering holds only if the match set fairly samples the branch."
+    )
+    if audit is not None:
+        audit.record(
+            "terminal_branch_derived",
+            branch=name,
+            snp=snp,
+            carriers=count,
+            candidates=[f"{n}:{c}" for n, c in ranked],
+            method="positive_calls_intersect_match_branches",
+        )
+    return DerivedBranch(
+        name=name, snp=snp, carriers=count, candidates=ranked, basis=basis
+    )
 
 
 def haplogroup_assessment(
