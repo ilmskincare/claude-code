@@ -284,3 +284,71 @@ def test_background_model_carries_the_alternative_dating(reference):
     assert params["alternative_founder"]["effective_size"] == 627
     assert "not averaged" in params["alternative_founder"]["note"]
     assert params["ibd_ratio_vs_european_cohort"] == pytest.approx(7.9)
+
+
+# ---------------------------------------------------------------------------
+# Verification state (a citation is not evidence that anyone checked)
+# ---------------------------------------------------------------------------
+
+
+def test_an_unrecorded_check_reads_as_unknown_not_verified():
+    """Absence of a check must never default to reassurance."""
+    from ajdna.reference import UNKNOWN, verification_of
+
+    assert verification_of({}) == UNKNOWN
+    assert verification_of({"citation": "a real paper"}) == UNKNOWN
+    assert verification_of({"verification": "probably fine"}) == UNKNOWN
+    assert verification_of({"verification": "VERIFIED"}) == "verified"
+    assert verification_of({"verification": "unverified"}) == "unverified"
+
+
+def test_every_shipped_reference_table_declares_its_verification(reference):
+    """A table with no verification field would silently pass as trustworthy."""
+    for name, table in reference.tables().items():
+        assert table.verification in ("verified", "unverified"), (
+            f"{name} declares {table.verification!r}; every shipped table must "
+            f"state whether it was checked against its source"
+        )
+
+
+def test_the_shipped_tables_are_currently_unverified(reference):
+    """Guards the honesty of the present state.
+
+    These figures were never retrieved from their published sources. If someone
+    verifies a table they should flip its sidecar and amend this test, which is
+    the point: the change must be deliberate and visible in a diff.
+    """
+    assert not reference.fully_verified
+    unverified = {name for name, _state, _f, _n in reference.unverified()}
+    assert unverified == {
+        "relationship_table",
+        "segment_distribution",
+        "haplogroup_frequency",
+        "background_model",
+    }
+
+
+def test_each_unverified_table_explains_itself(reference):
+    from ajdna.missing import is_missing
+
+    for name, _state, _filename, note in reference.unverified():
+        assert not is_missing(note), f"{name} is unverified with no explanation"
+        assert len(str(note)) > 40, f"{name} explanation is too thin to be useful"
+
+
+def test_verification_notes_survive_yaml_folding_without_broken_words(reference):
+    """A folded YAML scalar joins its lines with spaces.
+
+    Wrapping a note at a fixed byte count rather than a word boundary produces
+    text like "No r etrieval was performed" once folded, which reads as
+    carelessness in the one place the report is asking to be believed.
+    """
+    import re
+
+    for name, _state, _filename, note in reference.unverified():
+        text = str(note)
+        # A single letter alone between spaces is the signature of a bad wrap.
+        assert not re.search(r"\s[b-hj-z]\s", text), (
+            f"{name}: a word looks split by line wrapping -> {text[:120]!r}"
+        )
+        assert "  " not in text, f"{name}: double space from folding"

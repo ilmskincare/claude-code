@@ -1,6 +1,12 @@
 table_id: segment_distribution_paull_2014
 version: "1.0"
-retrieved: "2026-12-22"
+verification: unverified
+verification_note: >-
+  Not taken from the published AVOTAYNU article. No retrieval was
+  performed. The band boundaries and the sign inversion at 15 cM are a
+  reconstruction and must be checked against Paull, Tannenbaum and
+  Briskman (2014) before any conclusion relies on them.
+retrieved: BLANK  # nothing was retrieved; see verification below
 citation: >-
   Paull, Tannenbaum & Briskman, AVOTAYNU XXX:1, Spring 2014. FTDNA Family
   Finder; 40 Jewish, 40 non-Jewish and 20 interfaith participants. Figures are

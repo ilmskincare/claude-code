@@ -1,6 +1,12 @@
 table_id: haplogroup_frequency_ashkenazi
 version: "1.0"
-retrieved: "2026-12-22"
+verification: unverified
+verification_note: >-
+  Not taken from a named published compilation. No retrieval was
+  performed. These frequencies are approximate, the rows are not a
+  partition, and the information-content figures computed from them are
+  provisional.
+retrieved: BLANK  # nothing was retrieved; see verification below
 citation: >-
   Compiled from Behar 2004b, Semino 2004, Shen 2004 and Nebel 2005. Frequencies
   are approximate and the compilation sources disagree at the margins.

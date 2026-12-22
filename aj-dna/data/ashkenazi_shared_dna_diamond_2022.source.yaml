@@ -1,6 +1,15 @@
 table_id: ashkenazi_shared_dna_diamond_2022
 version: "1.0"
-retrieved: "2026-12-22"
+verification: unverified
+verification_note: >-
+  The figures in this table were NOT taken from the published survey. No
+  retrieval was performed: the session that wrote this file had no network
+  access to the source. They are a reconstruction and may be wrong in any
+  row. The engine refuses general-population fallback on this table's
+  authority (spec 5.1), so every relationship estimate downstream is
+  provisional until each row is checked against Lara Diamond's published
+  survey and any row that moves is treated as a defect.
+retrieved: BLANK  # nothing was retrieved; see verification below
 citation: >-
   Lara Diamond, Ashkenazic Shared DNA Survey, August 2022. 6,455 data points
   contributed by testers of Ashkenazi ancestry.

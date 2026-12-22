@@ -18,6 +18,36 @@ import yaml
 from .missing import BLANK, Missing, Reason, is_missing
 
 # --------------------------------------------------------------------------
+# Verification state of a reference table
+# --------------------------------------------------------------------------
+
+#: A table's `verification` field says whether its figures were actually taken
+#: from the cited source. A citation is a claim about where a figure came from;
+#: it is not evidence that anyone checked. The engine refuses general-population
+#: fallback on the authority of these tables (spec 5.1), so an unverified table
+#: makes every downstream figure provisional, and the report must say so.
+VERIFIED = "verified"
+UNVERIFIED = "unverified"
+UNKNOWN = "unknown"
+
+
+def verification_of(source: dict[str, Any]) -> str:
+    """Read a sidecar's verification state, defaulting to unknown, never verified.
+
+    A missing field means nobody recorded a check, which is not the same as a
+    check having passed. Spec 3.3 forbids defaulting absence to a value; the
+    same logic applies to defaulting it to a reassurance.
+    """
+    raw = str(source.get("verification", "")).strip().lower()
+    return raw if raw in (VERIFIED, UNVERIFIED) else UNKNOWN
+
+
+def verification_note(source: dict[str, Any]) -> str | Missing:
+    note = str(source.get("verification_note", "")).strip()
+    return note or Missing(Reason.NOT_SUPPLIED, detail="no verification note recorded")
+
+
+# --------------------------------------------------------------------------
 # Distributions
 # --------------------------------------------------------------------------
 
@@ -192,6 +222,14 @@ class RelationshipTable:
     def citation(self) -> str:
         return str(self.source.get("citation", "")).strip()
 
+    @property
+    def verification(self) -> str:
+        return verification_of(self.source)
+
+    @property
+    def verification_note(self) -> str | Missing:
+        return verification_note(self.source)
+
     def get(self, relationship: str) -> RelationshipRow:
         try:
             return self.rows[relationship]
@@ -312,6 +350,14 @@ class SegmentDistribution:
     source: dict[str, Any]
     source_file: Path
 
+    @property
+    def verification(self) -> str:
+        return verification_of(self.source)
+
+    @property
+    def verification_note(self) -> str | Missing:
+        return verification_note(self.source)
+
     @classmethod
     def load(cls, csv_path: Path) -> "SegmentDistribution":
         side = csv_path.with_suffix(".source.yaml")
@@ -364,6 +410,14 @@ class HaplogroupFrequencies:
     notes: dict[str, str | Missing]
     source: dict[str, Any]
     source_file: Path
+
+    @property
+    def verification(self) -> str:
+        return verification_of(self.source)
+
+    @property
+    def verification_note(self) -> str | Missing:
+        return verification_note(self.source)
 
     @classmethod
     def load(cls, csv_path: Path) -> "HaplogroupFrequencies":
@@ -436,6 +490,14 @@ class BackgroundModel:
     @classmethod
     def load(cls, yaml_path: Path) -> "BackgroundModel":
         return cls(params=yaml.safe_load(yaml_path.read_text(encoding="utf-8")), source_file=yaml_path)
+
+    @property
+    def verification(self) -> str:
+        return verification_of(self.params)
+
+    @property
+    def verification_note(self) -> str | Missing:
+        return verification_note(self.params)
 
     @property
     def genome_cm(self) -> float:
@@ -537,3 +599,32 @@ class ReferenceSet:
             ),
             background=BackgroundModel.load(config.reference_file("background_model")),
         )
+
+
+    def tables(self) -> dict[str, Any]:
+        """Each reference source by name, for verification and provenance reporting."""
+        return {
+            "relationship_table": self.relationships,
+            "segment_distribution": self.segments,
+            "haplogroup_frequency": self.haplogroups,
+            "background_model": self.background,
+        }
+
+    def unverified(self) -> list[tuple[str, str, str, str | Missing]]:
+        """Every table not confirmed against its cited source.
+
+        Returns (name, state, file name, note) for each table whose verification
+        is not VERIFIED, so a caller can refuse to run, warn, or print a caveat.
+        A table is listed when nobody recorded a check, as well as when a check
+        failed: the engine cannot tell those apart and must not imply it can.
+        """
+        out: list[tuple[str, str, str, str | Missing]] = []
+        for name, table in self.tables().items():
+            state = table.verification
+            if state != VERIFIED:
+                out.append((name, state, table.source_file.name, table.verification_note))
+        return out
+
+    @property
+    def fully_verified(self) -> bool:
+        return not self.unverified()

@@ -85,6 +85,28 @@ def _register_from(dataset: Dataset) -> ConflictRegister:
     return register
 
 
+def _load_reference(config, audit):
+    """Load the reference set and warn, on stderr, about anything unchecked.
+
+    Printed every time rather than once, and to stderr so it survives a piped
+    run. A caveat that only reaches the report is missed by whoever reads the
+    terminal and stops there.
+    """
+    reference = ReferenceSet.load(config)
+    unverified = reference.unverified()
+    for name, state, filename, _note in unverified:
+        audit.record("reference_verification", table=name, state=state, file=filename)
+    if unverified:
+        names = ", ".join(n for n, _s, _f, _n in unverified)
+        print(
+            f"WARNING: reference data not verified against its sources ({names}). "
+            f"Every figure produced by this run is provisional. See the report "
+            f"header for detail.",
+            file=sys.stderr,
+        )
+    return reference
+
+
 def _audit_for(config: Config) -> AuditLog:
     return AuditLog(path=config.out_dir() / "audit.log").open()
 
@@ -163,7 +185,7 @@ def cmd_normalise(args) -> int:
 def cmd_filter(args) -> int:
     config = Config.load(args.config)
     audit = _audit_for(config)
-    reference = ReferenceSet.load(config)
+    reference = _load_reference(config, audit)
     dataset = load(config.work_dir(), "normalise")
     register = _register_from(dataset)
     if args.min_segment is not None:
@@ -211,7 +233,7 @@ def cmd_cluster(args) -> int:
 def cmd_score(args) -> int:
     config = Config.load(args.config)
     audit = _audit_for(config)
-    reference = ReferenceSet.load(config)
+    reference = _load_reference(config, audit)
     dataset = load(config.work_dir(), "cluster")
     register = _register_from(dataset)
     pool = paternal_pool(dataset) or dataset.matches
@@ -269,7 +291,7 @@ def cmd_score(args) -> int:
 def cmd_ydna(args) -> int:
     config = Config.load(args.config)
     audit = _audit_for(config)
-    reference = ReferenceSet.load(config)
+    reference = _load_reference(config, audit)
     stage = _latest_stage(config)
     dataset = load(config.work_dir(), stage)
     audit.record("ydna_source", stage=stage)
@@ -348,7 +370,7 @@ def cmd_litvak(args) -> int:
 def cmd_report(args) -> int:
     config = Config.load(args.config)
     audit = _audit_for(config)
-    reference = ReferenceSet.load(config)
+    reference = _load_reference(config, audit)
     stage = _latest_stage(config, require="scores")
     dataset = load(config.work_dir(), stage)
     audit.record("report_source", stage=stage, meta_keys=sorted(dataset.meta))

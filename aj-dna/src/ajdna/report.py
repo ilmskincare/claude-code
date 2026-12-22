@@ -456,6 +456,36 @@ RANGE_OVERLAP_STATEMENT = (
 )
 
 
+def _verification_caveat(reference: ReferenceSet) -> list[str]:
+    """State, at the top of the report, which tables nobody has checked.
+
+    A citation says where a figure is supposed to come from. It is not evidence
+    that anyone compared the figure against the source. Because the engine
+    refuses general-population fallback on these tables' authority (spec 5.1),
+    an unchecked table makes every estimate below provisional, and a reader who
+    is about to act on a conclusion needs to know that before they read it,
+    not in a footnote.
+    """
+    unverified = reference.unverified()
+    if not unverified:
+        return []
+    lines = [
+        "> **The reference data has not been verified against its sources.**",
+        "> Every figure in this report is provisional. The tables below carry a",
+        "> citation, but no one has confirmed that their numbers match the cited",
+        "> work, so a relationship estimate here may be wrong in either direction",
+        "> by an unknown amount. Do not rely on any conclusion in this report for",
+        "> a decision that matters until these are checked.",
+        ">",
+    ]
+    for name, state, filename, note in unverified:
+        lines.append(f"> - `{name}` ({filename}): {state}")
+        if not is_missing(note):
+            lines.append(f">   {note}")
+    lines.append("")
+    return lines
+
+
 def report_header(config, reference: ReferenceSet, annotator: Annotator, seed: int) -> str:
     return "\n".join(
         [
@@ -467,6 +497,7 @@ def report_header(config, reference: ReferenceSet, annotator: Annotator, seed: i
             f"Reference table: {reference.relationships.citation}",
             f"Checksum: {reference.relationships.checksum[:16]}",
             "",
+            *_verification_caveat(reference),
             annotator.mode_banner(),
             "",
             "## Methods this engine refuses",

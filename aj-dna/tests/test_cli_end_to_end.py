@@ -260,3 +260,26 @@ def test_suppressing_the_gps_assessment_says_so_rather_than_leaving_a_blank(run)
     assert "--no-gps" in body
     assert "not a finding that the standard is met" in body
     assert body.strip(), "the section must not be silently empty"
+
+
+def test_the_report_leads_with_the_verification_caveat(run):
+    """A reader who acts on a conclusion must meet the caveat before the figures."""
+    _pipeline_to_score(run)
+    assert call(run, "report") == 0
+    text = (run / "out" / "report.md").read_text(encoding="utf-8")
+    assert "The reference data has not been verified against its sources." in text
+    caveat_at = text.index("has not been verified")
+    ranked_at = text.index("## Ranked hypotheses")
+    assert caveat_at < ranked_at, "the caveat must precede the figures it qualifies"
+    for table in ("relationship_table", "segment_distribution", "background_model"):
+        assert table in text
+
+
+def test_an_unverified_run_warns_on_stderr(run, capsys):
+    """The terminal reader who never opens the report still gets told."""
+    _pipeline_to_score(run)
+    capsys.readouterr()
+    call(run, "report")
+    err = capsys.readouterr().err
+    assert "reference data not verified" in err
+    assert "provisional" in err
