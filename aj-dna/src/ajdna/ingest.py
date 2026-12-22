@@ -18,6 +18,7 @@ from .parsers import (
     SEGMENT_PARSERS,
     SUBJECT_PARSERS,
     parse_bigy_private_variants,
+    parse_ftdna_snp_results,
     UnknownFormat,
     detect_format,
 )
@@ -62,6 +63,20 @@ def ingest_directory(
                 audit.record("ingest_note", file=path.name, note=note)
         elif fmt in SEGMENT_PARSERS:
             segment_maps.append(SEGMENT_PARSERS[fmt](path, kit_id, config))
+        elif fmt == "ftdna_snp_results":
+            calls, provenance = parse_ftdna_snp_results(path, kit_id=kit_id)
+            positive = sorted(k for k, v in calls.items() if v.lower() == "positive")
+            dataset.meta.setdefault("subject", {})["snp_calls"] = {
+                "called": len(calls),
+                "positive": positive,
+                # Absence is not a negative: FTDNA exports derived calls only.
+                "absence_means": "NOT_POSITIVE",
+                "source_file": provenance.source_file.name,
+                "kit_id": kit_id,
+            }
+            audit.record(
+                "subject_snp_calls", file=path.name, called=len(calls), positive=len(positive)
+            )
         elif fmt in SUBJECT_PARSERS:
             variants, provenance = parse_bigy_private_variants(path, kit_id=kit_id)
             dataset.meta.setdefault("subject", {})[SUBJECT_PARSERS[fmt]] = {

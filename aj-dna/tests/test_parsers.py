@@ -29,6 +29,7 @@ EXPECTED_FORMATS = {
     "ftdna_advanced_matching.csv": "ftdna_advanced_matching",
     "bigy_match_list.csv": "bigy_match_list",
     "bigy_private_variants.csv": "bigy_private_variants",
+    "ftdna_snp_results.csv": "ftdna_snp_results",
     "pedigree.ged": "gedcom",
 }
 
@@ -219,3 +220,28 @@ def test_a_trailing_blank_line_is_not_read_as_a_variant(fixtures):
         fixtures / "bigy_private_variants.csv", kit_id="KITY"
     )
     assert len(variants) == 3
+
+
+def test_snp_results_are_read_as_derived_calls_only(fixtures):
+    """FTDNA exports positives only, so absence must never read as a negative.
+
+    Reading a missing SNP as "negative" would turn silence into counter-evidence
+    and could exclude a true branch, so the distinction is load-bearing.
+    """
+    from ajdna.parsers import detect_format, parse_ftdna_snp_results
+
+    path = fixtures / "ftdna_snp_results.csv"
+    assert detect_format(path) == "ftdna_snp_results"
+    calls, provenance = parse_ftdna_snp_results(path, kit_id="KITY")
+    assert calls["A10876"] == "Positive"
+    assert "A10503" not in calls, "an untested SNP must simply be absent"
+    assert provenance.parse_method == "ftdna_snp_results"
+
+
+def test_snp_results_are_not_mistaken_for_a_match_list(fixtures):
+    """They describe the subject, so they must not reach the match path."""
+    from ajdna.parsers import MATCH_PARSERS, SEGMENT_PARSERS, SUBJECT_PARSERS
+
+    assert "ftdna_snp_results" in SUBJECT_PARSERS
+    assert "ftdna_snp_results" not in MATCH_PARSERS
+    assert "ftdna_snp_results" not in SEGMENT_PARSERS

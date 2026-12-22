@@ -103,6 +103,15 @@ SIGNATURES: dict[str, dict[str, Any]] = {
         "platform": Platform.FTDNA,
         "level": "bigy",
     },
+    "ftdna_snp_results": {
+        # The subject's own SNP calls. FTDNA exports DERIVED calls only, so a
+        # SNP's absence means "not positive", never "negative": the engine must
+        # not read an absence as counter-evidence.
+        "required": {"snpname", "testresults"},
+        "any": {"testtype"},
+        "platform": Platform.FTDNA,
+        "level": "subject",
+    },
     "bigy_private_variants": {
         # The subject's own un-named terminal variants, not a match list.
         "required": {"position", "ancestral", "derived"},
@@ -472,6 +481,7 @@ SEGMENT_PARSERS: dict[str, Callable[[Path, str, Any], dict[str, list[Segment]]]]
 #: data but says nothing about who anyone is related to.
 SUBJECT_PARSERS: dict[str, str] = {
     "bigy_private_variants": "private_variants",
+    "ftdna_snp_results": "snp_calls",
 }
 
 
@@ -500,3 +510,26 @@ def parse_bigy_private_variants(
             )
         )
     return tuple(variants), provenance
+
+
+def parse_ftdna_snp_results(
+    path: Path, *, kit_id: str
+) -> tuple[dict[str, str], Provenance]:
+    """Read the subject's own Y-SNP calls.
+
+    Returns SNP name -> result as stated. FTDNA exports only derived calls, so
+    callers must treat a missing SNP as absence of a positive call, with a
+    reason, and never as a negative. Nothing here infers a tree position: spec 7
+    forbids a hard-coded branch-to-clade mapping, so placement is left to the
+    Y-DNA stage, which reads it off the subject's matches.
+    """
+    provenance = _provenance(
+        path, Platform.FTDNA, "ftdna_snp_results", notes=f"subject kit {kit_id}"
+    )
+    calls: dict[str, str] = {}
+    for row in _normalised_rows(path):
+        name = (_col(row, "snpname") or "").strip()
+        if not name:
+            continue
+        calls[name] = (_col(row, "testresults") or "").strip()
+    return calls, provenance
