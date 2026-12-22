@@ -194,3 +194,4 @@ def test_a_blank_configuration_value_becomes_missing(config):
     value = config.get("simulate.map_file")
     assert is_missing(value)
     assert value != ""
+

@@ -89,6 +89,29 @@ def test_a_declared_kit_absent_from_every_match_list_aborts(config, audit, regis
     assert "cannot be evaluated" in str(exc.value)
 
 
+def test_a_kits_own_row_in_its_own_list_is_checked(config, audit, register):
+    """Spec 4.1, the case real exports actually supply.
+
+    GEDmatch puts the subject's own kit at the top of his own one-to-many, so
+    a single-kit run still carries a self-total. That is not the two-kit
+    pairing assertion -- a kit trivially matches itself -- but a self-total
+    outside the parent/child window means the export is not his.
+    """
+    assert_self_match(Dataset(matches=[mk("MYKIT", 3570.7)]), (), config, audit, kit_id="MYKIT")
+    entries = [e for e in audit.of_kind("ingest_assertion") if e["name"] == "self_row"]
+    assert entries and entries[0]["status"] == "PASSED"
+
+
+@pytest.mark.parametrize("total", [1800.0, 3399.0, 3701.0, 5400.0])
+def test_a_kits_own_row_outside_the_window_aborts(config, audit, register, total):
+    """A check that cannot fail protects nothing, so prove this one fails."""
+    dataset = Dataset(matches=[mk("MYKIT", total)])
+    with pytest.raises(FilePairingError) as exc:
+        assert_self_match(dataset, (), config, audit, kit_id="MYKIT", register=register)
+    assert "own row" in str(exc.value)
+    assert any(c.category == Category.FILE_PAIRING for c in register.conflicts)
+
+
 def test_a_single_kit_skips_the_assertion(config, audit):
     assert_self_match(Dataset(), ["KIT1"], config, audit)
     entries = [e for e in audit.of_kind("ingest_assertion") if e["name"] == "self_match"]

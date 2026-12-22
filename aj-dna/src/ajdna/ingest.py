@@ -121,7 +121,9 @@ def ingest_directory(
         "bigy": len(dataset.bigy),
     }
 
-    assert_self_match(dataset, subject_kit_ids, config, audit, register=register)
+    assert_self_match(
+        dataset, subject_kit_ids, config, audit, kit_id=kit_id, register=register
+    )
     audit.stage("ingest", inputs=str(in_dir), outputs=dataset.meta["ingest"])
     return dataset
 
@@ -171,6 +173,7 @@ def assert_self_match(
     config,
     audit: AuditLog,
     *,
+    kit_id: str | None = None,
     register: ConflictRegister | None = None,
 ) -> None:
     """Spec 4.1: a subject's own kits must self-match at a parent/child value.
@@ -179,6 +182,37 @@ def assert_self_match(
     very likely the same file read twice. Either way the run aborts rather than
     scoring a pool whose composition is unknown.
     """
+    # A separate, weaker check that real exports do supply. GEDmatch puts the
+    # subject's own kit at the top of his own one-to-many, so the file carries
+    # a self-total. It is not the two-kit pairing assertion below -- a kit
+    # trivially matches itself -- but a self-total outside the parent/child
+    # window means the file is not what it claims, and that is worth catching
+    # before anything is scored on it.
+    own = [(m.match_id, m.total_cm) for m in dataset.matches if m.match_id == kit_id]
+    if own:
+        low_row = config.float_("ingest.self_match_min_cm")
+        high_row = config.float_("ingest.self_match_max_cm")
+        bad = [(mid, cm) for mid, cm in own if not (low_row <= cm <= high_row)]
+        if bad:
+            detail = "; ".join(f"{mid} appears in its own list at {cm:g} cM" for mid, cm in bad)
+            message = (
+                f"file-pairing error: {detail}. A kit's own row must fall in "
+                f"{low_row:g}-{high_row:g} cM (spec 4.1); outside it the export is not "
+                f"this subject's."
+            )
+            audit.record("ingest_assertion", name="self_row", status="FAILED", detail=message)
+            if register is not None:
+                register.add(
+                    Category.FILE_PAIRING, ",".join(m for m, _ in bad), message, stage="ingest"
+                )
+            raise FilePairingError(message)
+        audit.record(
+            "ingest_assertion",
+            name="self_row",
+            status="PASSED",
+            detail=[{"kit": mid, "total_cm": cm} for mid, cm in own],
+        )
+
     if len(subject_kit_ids) < 2:
         audit.record(
             "ingest_assertion",
