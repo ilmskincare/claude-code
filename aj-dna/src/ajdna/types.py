@@ -173,6 +173,21 @@ class YSTRMatch:
 
 
 @dataclass(frozen=True)
+class PrivateVariant:
+    """One Y variant carried by the subject and not yet named on the haplotree.
+
+    Private only in the sense that no one else who has tested shares it yet. A
+    variant can stop being private the moment a relative tests, which is why the
+    count is read as a measure of how well the branch is covered, never as a
+    property of the man.
+    """
+
+    position: int
+    ancestral: str
+    derived: str
+
+
+@dataclass(frozen=True)
 class BigYMatch:
     match_id: str
     shared_variants: int | Missing | None = None

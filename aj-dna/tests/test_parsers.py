@@ -28,6 +28,7 @@ EXPECTED_FORMATS = {
     "ftdna_chromosome_browser.csv": "ftdna_chromosome_browser",
     "ftdna_advanced_matching.csv": "ftdna_advanced_matching",
     "bigy_match_list.csv": "bigy_match_list",
+    "bigy_private_variants.csv": "bigy_private_variants",
     "pedigree.ged": "gedcom",
 }
 
@@ -176,3 +177,45 @@ def test_gedcom_absent_path_is_blank_with_a_reason(fixtures):
     value = pedigree.meioses("I1", "I99")
     assert is_missing(value)
     assert reason_of(value) == Reason.NOT_COMPUTABLE.value
+
+
+# ---------------------------------------------------------------------------
+# Big Y private variants (the subject's own unnamed terminal variants)
+# ---------------------------------------------------------------------------
+
+
+def test_private_variants_are_detected_and_not_confused_with_a_match_list(fixtures):
+    """Both are Big Y exports; only one describes a relationship."""
+    from ajdna.parsers import detect_format
+
+    assert detect_format(fixtures / "bigy_private_variants.csv") == "bigy_private_variants"
+    assert detect_format(fixtures / "bigy_match_list.csv") == "bigy_match_list"
+
+
+def test_private_variants_parse_with_provenance(fixtures):
+    from ajdna.parsers import parse_bigy_private_variants
+
+    variants, provenance = parse_bigy_private_variants(
+        fixtures / "bigy_private_variants.csv", kit_id="KITY"
+    )
+    assert len(variants) == 3
+    assert variants[0].position == 14112980
+    assert variants[0].ancestral == "C" and variants[0].derived == "A"
+    assert provenance.parse_method == "bigy_private_variants"
+    assert "KITY" in provenance.notes
+
+
+def test_a_trailing_blank_line_is_not_read_as_a_variant(fixtures):
+    """FTDNA's export ends with a blank line; counting it would inflate the count.
+
+    The count is the whole point of this file, so an off-by-one here would feed
+    a wrong branch-age reading downstream.
+    """
+    from ajdna.parsers import parse_bigy_private_variants
+
+    text = (fixtures / "bigy_private_variants.csv").read_text(encoding="utf-8")
+    assert text.endswith("\n\n"), "the fixture must keep the trailing blank line"
+    variants, _ = parse_bigy_private_variants(
+        fixtures / "bigy_private_variants.csv", kit_id="KITY"
+    )
+    assert len(variants) == 3

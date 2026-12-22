@@ -22,6 +22,7 @@ from .types import (
     Individual,
     Match,
     Platform,
+    PrivateVariant,
     Provenance,
     Segment,
     Sex,
@@ -101,6 +102,13 @@ SIGNATURES: dict[str, dict[str, Any]] = {
         "any": {"nonmatchingvariants", "terminalhaplogroup", "matchhaplogroup"},
         "platform": Platform.FTDNA,
         "level": "bigy",
+    },
+    "bigy_private_variants": {
+        # The subject's own un-named terminal variants, not a match list.
+        "required": {"position", "ancestral", "derived"},
+        "any": set(),
+        "platform": Platform.FTDNA,
+        "level": "subject",
     },
 }
 
@@ -458,3 +466,37 @@ SEGMENT_PARSERS: dict[str, Callable[[Path, str, Any], dict[str, list[Segment]]]]
     "gedmatch_one_to_one": parse_gedmatch_one_to_one,
     "ftdna_chromosome_browser": parse_ftdna_chromosome_browser,
 }
+
+#: Files that describe the subject rather than a relationship. They produce no
+#: match and must not be mistaken for one: a private-variant list looks like Y
+#: data but says nothing about who anyone is related to.
+SUBJECT_PARSERS: dict[str, str] = {
+    "bigy_private_variants": "private_variants",
+}
+
+
+def parse_bigy_private_variants(
+    path: Path, *, kit_id: str
+) -> tuple[tuple[PrivateVariant, ...], Provenance]:
+    """Read the subject's own unnamed terminal Y variants.
+
+    This is not a match list: it describes one man, so it carries no shared or
+    non-matching variant counts and cannot place him against anyone. What it
+    supports is a branch-age reading, and only a weak one (see ydna.py).
+    """
+    provenance = _provenance(
+        path, Platform.FTDNA, "bigy_private_variants", notes=f"subject kit {kit_id}"
+    )
+    variants: list[PrivateVariant] = []
+    for row in _normalised_rows(path):
+        pos = (_col(row, "position") or "").strip()
+        if not pos:
+            continue  # a trailing blank line is not a variant
+        variants.append(
+            PrivateVariant(
+                position=int(pos),
+                ancestral=(_col(row, "ancestral") or "").strip(),
+                derived=(_col(row, "derived") or "").strip(),
+            )
+        )
+    return tuple(variants), provenance

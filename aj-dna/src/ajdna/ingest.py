@@ -16,6 +16,8 @@ from .missing import Missing, Reason, is_missing
 from .parsers import (
     MATCH_PARSERS,
     SEGMENT_PARSERS,
+    SUBJECT_PARSERS,
+    parse_bigy_private_variants,
     UnknownFormat,
     detect_format,
 )
@@ -60,6 +62,20 @@ def ingest_directory(
                 audit.record("ingest_note", file=path.name, note=note)
         elif fmt in SEGMENT_PARSERS:
             segment_maps.append(SEGMENT_PARSERS[fmt](path, kit_id, config))
+        elif fmt in SUBJECT_PARSERS:
+            variants, provenance = parse_bigy_private_variants(path, kit_id=kit_id)
+            dataset.meta.setdefault("subject", {})[SUBJECT_PARSERS[fmt]] = {
+                "count": len(variants),
+                "variants": [
+                    {"position": v.position, "ancestral": v.ancestral, "derived": v.derived}
+                    for v in variants
+                ],
+                "source_file": provenance.source_file.name,
+                "kit_id": kit_id,
+            }
+            audit.record(
+                "subject_private_variants", file=path.name, count=len(variants), kit=kit_id
+            )
         elif fmt == "gedcom":
             dataset.meta.setdefault("gedcom_files", []).append(str(path))
         else:  # pragma: no cover - SIGNATURES and parsers are kept in step
