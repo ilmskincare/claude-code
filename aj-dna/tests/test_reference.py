@@ -453,3 +453,35 @@ def test_the_sign_inversion_the_engine_reports_is_the_published_one(project_root
     pub = {r[0]: r for r in _published(project_root, "paull_2014_published.json")["rows"]}
     assert pub[">=15"][6] < 0, "the published >=15 cM difference must be negative"
     assert pub["3 to >5"][6] > 0, "the published 3-5 cM difference must be positive"
+
+
+def test_every_consulted_source_records_its_licence(project_root):
+    """A source's licence governs what may ship, which its citation does not say."""
+    import yaml
+
+    path = project_root / "data" / "verification" / "literature.yaml"
+    doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert doc["sources"], "no sources recorded"
+    for src in doc["sources"]:
+        for field in ("id", "citation", "licence", "supports"):
+            assert field in src, f"{src.get('id', '?')} is missing {field}"
+        assert str(src["licence"]).strip(), f"{src['id']} records no licence"
+    # A source that supports nothing must say what it does bear on, so it is
+    # not mistaken for corroboration it does not provide.
+    for src in doc["sources"]:
+        if not src["supports"]:
+            assert src.get("bears_on") and src.get("note"), (
+                f"{src['id']} verifies nothing and does not say why it is kept"
+            )
+
+
+def test_a_non_commercial_source_is_flagged_as_such(project_root):
+    import yaml
+
+    doc = yaml.safe_load(
+        (project_root / "data" / "verification" / "literature.yaml").read_text(encoding="utf-8")
+    )
+    nc = [s for s in doc["sources"] if "NonCommercial" in s["licence"]]
+    assert nc, "the NonCommercial source must stay flagged"
+    for src in nc:
+        assert "not be redistributed" in src["licence_note"]

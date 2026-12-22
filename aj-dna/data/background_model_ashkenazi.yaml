@@ -3,7 +3,11 @@ verification_note: >-
   The founder parameters, dating and genome coverage figures were not
   taken from the cited literature by retrieval. They are a reconstruction
   and must be checked against Carmi et al. (2014) and the other works
-  named here before the background floor is relied on.
+  named here before the background floor is relied on. Separately, the
+  demographic history these parameters assume is contested in the
+  literature: Zoossmann-Diskin (2010) and Levy-Coffman (2005), both
+  recorded in data/verification/literature.yaml, dissent from the single-
+  founder-event account. The model should not be read as the settled view.
 model_id: background_model_ashkenazi
 version: "1.0"
 retrieved: "2026-12-22"
