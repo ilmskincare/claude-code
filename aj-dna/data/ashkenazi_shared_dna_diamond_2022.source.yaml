@@ -1,15 +1,19 @@
 table_id: ashkenazi_shared_dna_diamond_2022
+source_url: "https://larasgenealogy.blogspot.com/2022/08/ashkenazic-shared-dna-survey-august.html"
 version: "1.0"
-verification: unverified
+verification: verified
 verification_note: >-
-  The figures in this table were NOT taken from the published survey. No
-  retrieval was performed: the session that wrote this file had no network
-  access to the source. They are a reconstruction and may be wrong in any
-  row. The engine refuses general-population fallback on this table's
-  authority (spec 5.1), so every relationship estimate downstream is
-  provisional until each row is checked against Lara Diamond's published
-  survey and any row that moves is treated as a defect.
-retrieved: BLANK  # nothing was retrieved; see verification below
+  Checked against the published post on 22 December 2026. Every cell of
+  every row of this CSV was compared with Table 1 of the August 2022
+  survey (all responses, regardless of Ashkenazic percentage): 105 cells
+  across 15 relationships, all matching exactly, and the post's stated
+  total of 6,455 data points agrees. The published figures are stored at
+  data/verification/diamond_2022_published.json so the comparison can be
+  repeated offline, and test_reference.py asserts it on every run. Note
+  that the source also publishes tables stratified by Ashkenazic
+  percentage; this table is the unstratified one, so it mixes testers of
+  differing Ashkenazic descent.
+retrieved: "2026-12-22"
 citation: >-
   Lara Diamond, Ashkenazic Shared DNA Survey, August 2022. 6,455 data points
   contributed by testers of Ashkenazi ancestry.

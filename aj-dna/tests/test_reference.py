@@ -311,21 +311,18 @@ def test_every_shipped_reference_table_declares_its_verification(reference):
         )
 
 
-def test_the_shipped_tables_are_currently_unverified(reference):
+def test_which_tables_are_verified_is_pinned(reference):
     """Guards the honesty of the present state.
 
-    These figures were never retrieved from their published sources. If someone
-    verifies a table they should flip its sidecar and amend this test, which is
-    the point: the change must be deliberate and visible in a diff.
+    The relationship and segment tables have been checked cell by cell against
+    their published sources; the other two have not. Flipping either direction
+    must be deliberate and visible in a diff, never a silent drift.
     """
     assert not reference.fully_verified
     unverified = {name for name, _state, _f, _n in reference.unverified()}
-    assert unverified == {
-        "relationship_table",
-        "segment_distribution",
-        "haplogroup_frequency",
-        "background_model",
-    }
+    assert unverified == {"haplogroup_frequency", "background_model"}
+    assert reference.relationships.verification == "verified"
+    assert reference.segments.verification == "verified"
 
 
 def test_each_unverified_table_explains_itself(reference):
@@ -352,3 +349,107 @@ def test_verification_notes_survive_yaml_folding_without_broken_words(reference)
             f"{name}: a word looks split by line wrapping -> {text[:120]!r}"
         )
         assert "  " not in text, f"{name}: double space from folding"
+
+
+# ---------------------------------------------------------------------------
+# Re-verification against the stored published figures, offline
+# ---------------------------------------------------------------------------
+
+PUBLISHED_NAME = {
+    "parent_child": "Parent/Child",
+    "full_siblings": "Siblings",
+    "half_siblings": "Half Siblings",
+    "grandparent_grandchild": "Grandparent/Grandchild",
+    "great_grandparent_grandchild": "Great Grandparent/Great Grandchild",
+    "aunt_uncle_niece_nephew": "Uncle or Aunt / Niece or Nephew",
+    "great_aunt_uncle_grandniece_nephew": (
+        "Great-Aunt or Great-Uncle / Great-Niece or Great-Nephew"
+    ),
+    "1C": "First cousins",
+    "1C1R": "First cousins once removed",
+    "1C2R": "First cousins twice removed",
+    "2C": "Second cousins",
+    "2C1R": "Second cousins once removed",
+    "3C": "Third cousins",
+    "4C": "Fourth cousins",
+    "5C": "Fifth cousins",
+}
+
+
+def _published(project_root, name):
+    import json
+
+    return json.loads(
+        (project_root / "data" / "verification" / name).read_text(encoding="utf-8")
+    )
+
+
+def test_every_shipped_relationship_row_matches_the_published_survey(project_root):
+    """The verification claim is re-run on every test run, not taken on trust.
+
+    A sidecar saying "verified" is only as good as the last time anyone looked.
+    Diffing against the stored transcription makes the claim continuously true,
+    and makes an accidental edit to the table fail loudly.
+    """
+    import csv
+
+    pub = {r[0]: r for r in _published(project_root, "diamond_2022_published.json")["rows"]}
+    cols = [
+        "n",
+        "total_cm_min",
+        "total_cm_max",
+        "total_cm_mean",
+        "longest_min",
+        "longest_max",
+        "longest_mean",
+    ]
+    path = project_root / "data" / "ashkenazi_shared_dna_diamond_2022.csv"
+    checked = 0
+    with path.open(newline="", encoding="utf-8") as fh:
+        for row in csv.DictReader(fh):
+            rel = row["relationship"]
+            assert rel in PUBLISHED_NAME, f"{rel} has no published counterpart recorded"
+            name = PUBLISHED_NAME[rel]
+            assert name in pub, f"{name} is absent from the stored published table"
+            for i, col in enumerate(cols):
+                assert float(row[col]) == float(pub[name][1:][i]), (
+                    f"{rel}.{col} is {row[col]}, published value is {pub[name][1:][i]}"
+                )
+                checked += 1
+    assert checked == 105, f"expected 105 cells, checked {checked}"
+
+
+def test_every_shipped_segment_band_matches_the_published_article(project_root):
+    import csv
+
+    pub = {r[0]: r for r in _published(project_root, "paull_2014_published.json")["rows"]}
+    band_name = {
+        "lt3": "<3",
+        "3to5": "3 to >5",
+        "5to8": "5 to <8",
+        "8to12": "8 to <12",
+        "12to15": "12 to <15",
+        "ge15": ">=15",
+        "total": "Mean Total",
+    }
+    cols = ["jewish_segments", "non_jewish_segments", "jewish_cm", "non_jewish_cm", "delta_cm"]
+    pub_idx = {"jewish_segments": 1, "non_jewish_segments": 2, "jewish_cm": 4,
+               "non_jewish_cm": 5, "delta_cm": 6}
+    path = project_root / "data" / "segment_distribution_paull_2014.csv"
+    checked = 0
+    with path.open(newline="", encoding="utf-8") as fh:
+        for row in csv.DictReader(fh):
+            name = band_name[row["band"]]
+            for col in cols:
+                assert float(row[col]) == float(pub[name][pub_idx[col]]), (
+                    f"{row['band']}.{col} is {row[col]}, published is {pub[name][pub_idx[col]]}"
+                )
+                checked += 1
+    assert checked == 35, f"expected 35 cells, checked {checked}"
+
+
+def test_the_sign_inversion_the_engine_reports_is_the_published_one(project_root):
+    """The >=15 cM band is where non-Jewish sharing exceeds Jewish sharing."""
+    pub = {r[0]: r for r in _published(project_root, "paull_2014_published.json")["rows"]}
+    assert pub[">=15"][6] < 0, "the published >=15 cM difference must be negative"
+    assert pub["3 to >5"][6] > 0, "the published 3-5 cM difference must be positive"

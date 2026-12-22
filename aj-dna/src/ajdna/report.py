@@ -456,6 +456,22 @@ RANGE_OVERLAP_STATEMENT = (
 )
 
 
+#: What each reference table actually feeds, so a caveat about one of them
+#: does not read as a caveat about everything. An unscoped warning is ignored.
+AFFECTED_BY = {
+    "haplogroup_frequency": (
+        "the Y-DNA haplogroup information-content figures only. No autosomal "
+        "relationship estimate uses this table."
+    ),
+    "background_model": (
+        "the background sharing floor and the coalescent cross-check only. "
+        "Relationship estimates from the survey table do not use it."
+    ),
+    "relationship_table": "every autosomal relationship estimate in this report.",
+    "segment_distribution": "the segment-size banding and the 15 cM sign inversion.",
+}
+
+
 def _verification_caveat(reference: ReferenceSet) -> list[str]:
     """State, at the top of the report, which tables nobody has checked.
 
@@ -469,19 +485,31 @@ def _verification_caveat(reference: ReferenceSet) -> list[str]:
     unverified = reference.unverified()
     if not unverified:
         return []
+    verified = [
+        name for name, table in reference.tables().items() if table.verification == "verified"
+    ]
     lines = [
-        "> **The reference data has not been verified against its sources.**",
-        "> Every figure in this report is provisional. The tables below carry a",
-        "> citation, but no one has confirmed that their numbers match the cited",
-        "> work, so a relationship estimate here may be wrong in either direction",
-        "> by an unknown amount. Do not rely on any conclusion in this report for",
-        "> a decision that matters until these are checked.",
+        f"> **Some reference data is unverified: "
+        f"{', '.join(n for n, _s, _f, _n in unverified)}.**",
+        "> These tables carry a citation, but no one has confirmed that their",
+        "> numbers match the cited work, so any figure derived from them may be",
+        "> wrong by an unknown amount. The caveat is scoped deliberately: it",
+        "> applies to what these tables feed, not to the whole report.",
         ">",
     ]
     for name, state, filename, note in unverified:
         lines.append(f"> - `{name}` ({filename}): {state}")
         if not is_missing(note):
             lines.append(f">   {note}")
+        affected = AFFECTED_BY.get(name)
+        if affected:
+            lines.append(f">   Affects: {affected}")
+    if verified:
+        lines += [
+            ">",
+            f"> Checked cell by cell against their published sources: "
+            f"{', '.join(verified)}. The relationship estimates below rest on these.",
+        ]
     lines.append("")
     return lines
 

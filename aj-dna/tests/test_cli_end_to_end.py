@@ -267,12 +267,22 @@ def test_the_report_leads_with_the_verification_caveat(run):
     _pipeline_to_score(run)
     assert call(run, "report") == 0
     text = (run / "out" / "report.md").read_text(encoding="utf-8")
-    assert "The reference data has not been verified against its sources." in text
-    caveat_at = text.index("has not been verified")
+    assert "Some reference data is unverified" in text
+    caveat_at = text.index("Some reference data is unverified")
     ranked_at = text.index("## Ranked hypotheses")
     assert caveat_at < ranked_at, "the caveat must precede the figures it qualifies"
-    for table in ("relationship_table", "segment_distribution", "background_model"):
-        assert table in text
+    for table in ("haplogroup_frequency", "background_model"):
+        assert table in text, f"the caveat must name {table}, which is unverified"
+    # The two checked tables carry their own citation and must not be smeared
+    # by a caveat that no longer applies to them.
+    caveat = text[caveat_at : text.index("## Methods this engine refuses")]
+    # The verified tables appear only in the "checked" line, never as a warning.
+    warning, _, checked = caveat.partition("Checked cell by cell")
+    assert "relationship_table" not in warning
+    assert "segment_distribution" not in warning
+    assert "relationship_table" in checked and "segment_distribution" in checked
+    # The caveat must say what each unverified table actually affects.
+    assert "No autosomal relationship estimate uses this table" in warning
 
 
 def test_an_unverified_run_warns_on_stderr(run, capsys):
