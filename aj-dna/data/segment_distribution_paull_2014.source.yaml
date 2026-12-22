@@ -1,0 +1,22 @@
+table_id: segment_distribution_paull_2014
+version: "1.0"
+retrieved: "2026-12-22"
+citation: >-
+  Paull, Tannenbaum & Briskman, AVOTAYNU XXX:1, Spring 2014. FTDNA Family
+  Finder; 40 Jewish, 40 non-Jewish and 20 interfaith participants. Figures are
+  means per match.
+derived:
+  share_of_cm_difference_in_3_to_8_bands: 0.963
+  share_of_segment_count_difference_in_3_to_8_bands: 0.745
+notes:
+  - >-
+    At 15 cM and above the sign of the difference inverts: Ashkenazi pairs
+    share LESS than non-Jewish pairs. A segment of 15 cM or more in an
+    Ashkenazi match is comparatively rare and carries greater information
+    content than the equivalent in a general population. This is the basis of
+    the default min_segment_cm of 15.0 (spec section 5.2).
+  - >-
+    The relationship between expected and observed sharing becomes non-linear
+    below 1% expected sharing and markedly so below 0.2%, which corresponds to
+    fourth cousins. Against a 6,800 cM genome 1% is 68 cM. This is the basis of
+    the RELIABLE / DEGRADED boundary (spec section 5.4).

@@ -1,0 +1,178 @@
+"""Parser tests: a fixture for every supported export format (spec 12.2)."""
+
+from __future__ import annotations
+
+import csv
+import io
+
+import pytest
+
+from ajdna.csvsafe import parse_fixed_tail
+from ajdna.gedcom import parse_gedcom
+from ajdna.missing import Missing, Reason, is_missing, reason_of
+from ajdna.parsers import (
+    MATCH_PARSERS,
+    SEGMENT_PARSERS,
+    SIGNATURES,
+    UnknownFormat,
+    detect_format,
+)
+from ajdna.types import Platform, Sex
+
+EXPECTED_FORMATS = {
+    "gedmatch_one_to_many.csv": "gedmatch_one_to_many",
+    "gedmatch_one_to_one.csv": "gedmatch_one_to_one",
+    "ancestry_match_export.csv": "ancestry_match_export",
+    "myheritage_export.csv": "myheritage_export",
+    "ftdna_family_finder.csv": "ftdna_family_finder",
+    "ftdna_chromosome_browser.csv": "ftdna_chromosome_browser",
+    "ftdna_advanced_matching.csv": "ftdna_advanced_matching",
+    "bigy_match_list.csv": "bigy_match_list",
+    "pedigree.ged": "gedcom",
+}
+
+
+def test_every_signature_has_a_fixture(fixtures):
+    """Spec 12.2: fixtures for every supported export format."""
+    covered = set(EXPECTED_FORMATS.values()) - {"gedcom"}
+    assert set(SIGNATURES) == covered, (
+        f"formats without a fixture: {set(SIGNATURES) - covered}; "
+        f"fixtures without a signature: {covered - set(SIGNATURES)}"
+    )
+    for name in EXPECTED_FORMATS:
+        assert (fixtures / name).is_file(), f"missing fixture {name}"
+
+
+@pytest.mark.parametrize("filename,expected", sorted(EXPECTED_FORMATS.items()))
+def test_format_detection(fixtures, filename, expected):
+    assert detect_format(fixtures / filename) == expected
+
+
+def test_unknown_format_is_refused_not_guessed(tmp_path):
+    path = tmp_path / "mystery.csv"
+    path.write_text("alpha,beta,gamma\n1,2,3\n", encoding="utf-8")
+    with pytest.raises(UnknownFormat) as exc:
+        detect_format(path)
+    assert "rather than guessing" in str(exc.value)
+
+
+# ------------------------------------------------------------------ commas
+
+
+def test_comma_in_surname_is_recovered_by_right_to_left_parsing():
+    """Spec 4.1: surname fields may contain commas; parse from the right."""
+    unquoted = "A100001,Saiger, MD,one@example.invalid,48.2,212.4,3.2,465000,2024-05-01,FTDNA"
+    quoted = '''A100001,"Saiger, MD",one@example.invalid,48.2,212.4,3.2,465000,2024-05-01,FTDNA'''
+    a = parse_fixed_tail(unquoted, leading=1, trailing=7)
+    b = parse_fixed_tail(quoted, leading=1, trailing=7)
+    assert a.middle == "Saiger, MD"
+    assert a.middle == b.middle
+    assert a.trailing == b.trailing
+    assert a.rejoined is True and b.rejoined is False
+
+
+def test_left_to_right_parsing_of_the_same_row_is_wrong():
+    """The defect the right-to-left rule exists to prevent."""
+    unquoted = "A100001,Saiger, MD,one@example.invalid,48.2,212.4,3.2,465000,2024-05-01,FTDNA"
+    naive = next(csv.reader(io.StringIO(unquoted)))
+    safe = parse_fixed_tail(unquoted, leading=1, trailing=7)
+    assert len(naive) == 10 and len(safe.leading) + 1 + len(safe.trailing) == 9
+    # Left to right, the total-cM column lands on the wrong field.
+    assert naive[4] != safe.trailing[2]
+    assert safe.trailing[2] == "212.4"
+
+
+def test_gedmatch_one_to_many_recovers_both_comma_cases(fixtures, config):
+    result = MATCH_PARSERS["gedmatch_one_to_many"](
+        fixtures / "gedmatch_one_to_many.csv", "KIT1", config
+    )
+    names = {i.match_id: i.display_name for i in result.identities}
+    totals = {m.match_id: m.total_cm for m in result.matches}
+    assert names["A100001"] == "Saiger, MD"      # unquoted comma
+    assert names["A100004"] == "Levin, Jr"       # quoted comma
+    assert totals["A100001"] == pytest.approx(212.4)
+    assert totals["A100004"] == pytest.approx(41.0)
+    assert any("rejoined" in note for note in result.notes)
+
+
+# ------------------------------------------------------------------ fields
+
+
+def test_ancestry_carries_both_weighted_and_unweighted(fixtures, config):
+    result = MATCH_PARSERS["ancestry_match_export"](
+        fixtures / "ancestry_match_export.csv", "KIT1", config
+    )
+    first = result.matches[0]
+    assert first.platform is Platform.ANCESTRY
+    assert first.total_cm == pytest.approx(198.3)
+    assert first.total_cm_unweighted == pytest.approx(241.7)
+
+
+def test_platform_without_a_field_emits_blank_with_a_reason(fixtures, config):
+    """Spec 3.3: a field the platform does not publish is BLANK, never zero."""
+    result = MATCH_PARSERS["myheritage_export"](
+        fixtures / "myheritage_export.csv", "KIT1", config
+    )
+    value = result.matches[0].total_cm_unweighted
+    assert is_missing(value)
+    assert reason_of(value) == Reason.PLATFORM_LACKS_FIELD.value
+    assert value != 0.0
+
+
+def test_ftdna_x_match_is_read(fixtures, config):
+    result = MATCH_PARSERS["ftdna_family_finder"](
+        fixtures / "ftdna_family_finder.csv", "KIT1", config
+    )
+    by_id = {m.match_id: m for m in result.matches}
+    assert by_id["FT0002"].x_cm == pytest.approx(18.2)
+    assert by_id["FT0001"].x_cm == pytest.approx(0.0)
+
+
+def test_segment_parser_maps_x_to_chromosome_23(fixtures, config):
+    segments = SEGMENT_PARSERS["ftdna_chromosome_browser"](
+        fixtures / "ftdna_chromosome_browser.csv", "KIT1", config
+    )
+    x = [s for s in segments["FT0002"] if s.is_x]
+    assert len(x) == 1 and x[0].chromosome == 23
+    assert all(not s.is_x for s in segments["FT0001"])
+
+
+def test_ystr_distinguishes_outside_threshold_from_not_tested(fixtures, config):
+    """Spec 7.1: ``x`` and ``-`` are different facts."""
+    result = MATCH_PARSERS["ftdna_advanced_matching"](
+        fixtures / "ftdna_advanced_matching.csv", "KIT1", config
+    )
+    by_id = {m.match_id: m for m in result.ystr}
+    assert reason_of(by_id["Y0001"].distances[12]) == Reason.OUTSIDE_THRESHOLD.value
+    assert reason_of(by_id["Y0001"].distances[111]) == Reason.NOT_TESTED.value
+    assert by_id["Y0001"].distances[25] == 1
+    assert all(
+        reason_of(d) == Reason.NOT_TESTED.value for d in by_id["Y0004"].distances.values()
+    )
+
+
+def test_bigy_fields(fixtures, config):
+    result = MATCH_PARSERS["bigy_match_list"](fixtures / "bigy_match_list.csv", "KIT1", config)
+    first = result.bigy[0]
+    assert first.shared_variants == 17 and first.non_matching_variants == 3
+    assert first.terminal_haplogroup == "R-Y2619"
+
+
+# ------------------------------------------------------------------ gedcom
+
+
+def test_gedcom_reads_structure_and_keeps_identity_separate(fixtures):
+    pedigree, identities = parse_gedcom(fixtures / "pedigree.ged")
+    assert pedigree.parents("I1") == ("I2", "I3")
+    assert pedigree.meioses("I1", "I4") == 2
+    assert pedigree.individuals["I1"].sex is Sex.M
+    # Pedigree structure carries no names; identity does.
+    assert not hasattr(pedigree.individuals["I1"], "display_name")
+    assert any(i.places for i in identities)
+
+
+def test_gedcom_absent_path_is_blank_with_a_reason(fixtures):
+    pedigree, _ = parse_gedcom(fixtures / "pedigree.ged")
+    value = pedigree.meioses("I1", "I99")
+    assert is_missing(value)
+    assert reason_of(value) == Reason.NOT_COMPUTABLE.value

@@ -1,0 +1,181 @@
+"""Stage 1, ingest (spec section 4.1).
+
+Auto-detects each source file by header signature, parses it, attaches
+segment-level data to the match-level records, and runs the ingest assertions.
+"""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from pathlib import Path
+from typing import Iterable, Sequence
+
+from .audit import AuditLog
+from .conflicts import Category, ConflictRegister
+from .missing import Missing, Reason, is_missing
+from .parsers import (
+    MATCH_PARSERS,
+    SEGMENT_PARSERS,
+    UnknownFormat,
+    detect_format,
+)
+from .store import Dataset
+from .types import IdentityRecord, Match, Segment
+
+
+class FilePairingError(RuntimeError):
+    """Raised when a subject's own kits do not self-match (spec 4.1)."""
+
+
+def ingest_directory(
+    in_dir: Path,
+    config,
+    audit: AuditLog,
+    *,
+    kit_id: str = "SUBJECT",
+    subject_kit_ids: Sequence[str] = (),
+    register: ConflictRegister | None = None,
+) -> Dataset:
+    dataset = Dataset()
+    segment_maps: list[dict[str, list[Segment]]] = []
+    files = sorted(p for p in in_dir.iterdir() if p.is_file())
+    recognised = 0
+
+    for path in files:
+        try:
+            fmt = detect_format(path)
+        except UnknownFormat as exc:
+            audit.record("ingest_skip", file=path.name, reason=str(exc))
+            continue
+        recognised += 1
+        audit.record("ingest_file", file=path.name, format=fmt)
+        if fmt in MATCH_PARSERS:
+            result = MATCH_PARSERS[fmt](path, kit_id, config)
+            dataset.matches.extend(result.matches)
+            dataset.ystr.extend(result.ystr)
+            dataset.bigy.extend(result.bigy)
+            for identity in result.identities:
+                dataset.identities.setdefault(identity.match_id, identity)
+            for note in result.notes:
+                audit.record("ingest_note", file=path.name, note=note)
+        elif fmt in SEGMENT_PARSERS:
+            segment_maps.append(SEGMENT_PARSERS[fmt](path, kit_id, config))
+        elif fmt == "gedcom":
+            dataset.meta.setdefault("gedcom_files", []).append(str(path))
+        else:  # pragma: no cover - SIGNATURES and parsers are kept in step
+            raise UnknownFormat(f"{fmt} has a signature but no parser")
+
+    dataset.matches = list(_attach_segments(dataset.matches, segment_maps, audit))
+    dataset.meta["ingest"] = {
+        "files_seen": len(files),
+        "files_recognised": recognised,
+        "matches": len(dataset.matches),
+        "ystr": len(dataset.ystr),
+        "bigy": len(dataset.bigy),
+    }
+
+    assert_self_match(dataset, subject_kit_ids, config, audit, register=register)
+    audit.stage("ingest", inputs=str(in_dir), outputs=dataset.meta["ingest"])
+    return dataset
+
+
+def _attach_segments(
+    matches: Iterable[Match],
+    segment_maps: Sequence[dict[str, list[Segment]]],
+    audit: AuditLog,
+) -> list[Match]:
+    merged: dict[str, list[Segment]] = {}
+    for mapping in segment_maps:
+        for match_id, segs in mapping.items():
+            merged.setdefault(match_id, []).extend(segs)
+    out: list[Match] = []
+    for match in matches:
+        segs = merged.pop(match.match_id, None)
+        if segs is None:
+            out.append(match)
+            continue
+        ordered = tuple(sorted(segs, key=lambda s: (s.chromosome, s.start_bp)))
+        x_total = sum(s.cm for s in ordered if s.is_x)
+        out.append(
+            replace(
+                match,
+                segments=ordered,
+                segment_count=(
+                    len([s for s in ordered if not s.is_x])
+                    if is_missing(match.segment_count)
+                    else match.segment_count
+                ),
+                x_cm=(x_total if is_missing(match.x_cm) else match.x_cm),
+            )
+        )
+    for orphan, segs in merged.items():
+        audit.record(
+            "ingest_orphan_segments",
+            match_id=orphan,
+            segments=len(segs),
+            note="segment rows with no match-level record; retained for clustering only",
+        )
+    return out
+
+
+def assert_self_match(
+    dataset: Dataset,
+    subject_kit_ids: Sequence[str],
+    config,
+    audit: AuditLog,
+    *,
+    register: ConflictRegister | None = None,
+) -> None:
+    """Spec 4.1: a subject's own kits must self-match at a parent/child value.
+
+    Below the window the two files are not the same person. Above it they are
+    very likely the same file read twice. Either way the run aborts rather than
+    scoring a pool whose composition is unknown.
+    """
+    if len(subject_kit_ids) < 2:
+        audit.record(
+            "ingest_assertion",
+            name="self_match",
+            status="NOT_APPLICABLE",
+            detail=f"{len(subject_kit_ids)} subject kit(s) declared; the check needs two",
+        )
+        return
+
+    low = config.float_("ingest.self_match_min_cm")
+    high = config.float_("ingest.self_match_max_cm")
+    audit.threshold("self_match_window_cm", [low, high], stage="ingest", applied_to="subject kits")
+
+    wanted = set(subject_kit_ids)
+    seen: list[tuple[str, float]] = [
+        (m.match_id, m.total_cm) for m in dataset.matches if m.match_id in wanted
+    ]
+    if not seen:
+        message = (
+            f"none of the declared subject kits {sorted(wanted)} appears in any match "
+            f"list, so the self-match assertion cannot be evaluated"
+        )
+        audit.record("ingest_assertion", name="self_match", status="FAILED", detail=message)
+        if register is not None:
+            register.add(Category.FILE_PAIRING, ",".join(sorted(wanted)), message, stage="ingest")
+        raise FilePairingError(message)
+
+    failures = [(mid, cm) for mid, cm in seen if not (low <= cm <= high)]
+    if failures:
+        detail = "; ".join(f"{mid} self-matches at {cm:g} cM" for mid, cm in failures)
+        message = (
+            f"file-pairing error: {detail}. A parent/child-equivalent value of "
+            f"{low:g}-{high:g} cM is required for a subject's own kits (spec 4.1)."
+        )
+        audit.record("ingest_assertion", name="self_match", status="FAILED", detail=message)
+        if register is not None:
+            register.add(
+                Category.FILE_PAIRING, ",".join(mid for mid, _ in failures), message, stage="ingest"
+            )
+        raise FilePairingError(message)
+
+    audit.record(
+        "ingest_assertion",
+        name="self_match",
+        status="PASSED",
+        detail=[{"kit": mid, "total_cm": cm} for mid, cm in seen],
+    )

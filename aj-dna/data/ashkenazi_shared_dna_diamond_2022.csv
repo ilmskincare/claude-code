@@ -1,0 +1,16 @@
+relationship,n,total_cm_min,total_cm_max,total_cm_mean,longest_min,longest_max,longest_mean,subject_generations,match_generations,half
+parent_child,246,3377,3730,3508.86,31,287,270.44,BLANK,BLANK,BLANK
+full_siblings,245,2206,3866,2655.64,19.2,284.3,184.73,1,1,false
+half_siblings,36,1286,2167,1836.71,79.4,253.7,146.83,1,1,true
+grandparent_grandchild,41,1368,2312,1849.89,92.4,263.7,178.14,BLANK,BLANK,BLANK
+great_grandparent_grandchild,9,618,1091,843.32,67,135,98.72,BLANK,BLANK,BLANK
+aunt_uncle_niece_nephew,285,671,2303,1785.19,35,268.8,125.79,1,2,false
+great_aunt_uncle_grandniece_nephew,52,42,2034.6,866.44,27,237.6,90.04,1,3,false
+1C,471,54,1610,922.24,18,221,84.22,2,2,false
+1C1R,693,7,1878,485.14,15,157,60.79,2,3,false
+1C2R,129,0,537,248.93,0,108,44.96,2,4,false
+2C,1081,6.8,698,272.04,6,423,48.62,3,3,false
+2C1R,1007,0,446,163.5,0,122,36.63,3,4,false
+3C,529,0,361,113.1,0,91,27.77,4,4,false
+4C,260,0,664,52.76,0,55.6,13.31,5,5,false
+5C,39,0,169,47.55,0,33,8.97,6,6,false

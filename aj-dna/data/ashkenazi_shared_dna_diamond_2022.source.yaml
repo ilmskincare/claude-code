@@ -1,0 +1,27 @@
+table_id: ashkenazi_shared_dna_diamond_2022
+version: "1.0"
+retrieved: "2026-12-22"
+citation: >-
+  Lara Diamond, Ashkenazic Shared DNA Survey, August 2022. 6,455 data points
+  contributed by testers of Ashkenazi ancestry.
+data_points: 6455
+population: ashkenazi
+units:
+  total_cm: centimorgans
+  longest_cm: centimorgans
+notes:
+  - >-
+    This table replaces the Shared cM Project for every lookup in this engine.
+    The Shared cM Project is built predominantly on non-endogamous submissions
+    and is an invalid default for an Ashkenazi subject (spec section 5.1).
+  - >-
+    Relationships absent from this table are interpolated within this table
+    only. Falling back to general-population figures is prohibited and is
+    refused in code by reference.interpolate().
+  - >-
+    subject_generations / match_generations give the meiotic distance from the
+    common ancestral couple, for the coefficient model in spec section 6.1.
+    BLANK where the relationship is not a couple-descent path (direct line).
+  - >-
+    Endogamic inflation is relationship-dependent, not multiplicative. No flat
+    multiplier may be applied to a general-population figure to reach these.

@@ -1,0 +1,6 @@
+Kit,Name,Email,Largest_Seg,Total_cM,Gen,Overlap,Date,Source
+A100001,Saiger, MD,one@example.invalid,48.2,212.4,3.2,465000,2024-05-01,FTDNA
+A100002,Blumenthal-Weiss,two@example.invalid,22.6,118.9,4.1,462000,2024-05-02,Ancestry
+A100003,Kaplanski,three@example.invalid,16.4,74.2,4.8,460000,2024-05-03,MyHeritage
+A100004,"Levin, Jr",four@example.invalid,13.1,41.0,5.2,455000,2024-05-04,23andMe
+A100005,Gurwitz,five@example.invalid,9.8,12.6,6.0,450000,2024-05-05,FTDNA

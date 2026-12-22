@@ -1,0 +1,184 @@
+"""Hypothesis definition (spec section 6.2).
+
+A hypothesis is a SET OF PATHS, not a relationship label. In an endogamous
+population with multiple relationships, exceeding a single-path expectation is
+the modal case, so a hypothesis is never rejected for doing so.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Sequence
+
+import yaml
+
+from .missing import Missing, Reason, is_missing
+from .types import Sex
+
+
+class HypothesisError(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class DescentPath:
+    """One line of descent from one common ancestral couple."""
+
+    common_ancestors: tuple[str, ...]
+    subject_generations: int
+    match_generations: int
+    sexes: tuple[Sex | Missing, ...] = ()
+    half: bool = False
+
+    @property
+    def coefficient(self) -> float:
+        """Expected shared fraction for this path. ``2 ** (1 - (g1 + g2))``."""
+        coeff = 2.0 ** (1 - (self.subject_generations + self.match_generations))
+        return coeff / 2.0 if self.half else coeff
+
+    def expected_cm(self, genome_cm: float) -> float:
+        return self.coefficient * genome_cm
+
+    @property
+    def meioses(self) -> int:
+        return self.subject_generations + self.match_generations
+
+    @property
+    def sexes_complete(self) -> bool:
+        expected = self.subject_generations + self.match_generations
+        return len(self.sexes) == expected and not any(is_missing(s) for s in self.sexes)
+
+    @property
+    def all_female_descent(self) -> bool:
+        return self.sexes_complete and all(s is Sex.F for s in self.sexes)
+
+    @property
+    def all_male_descent(self) -> bool:
+        return self.sexes_complete and all(s is Sex.M for s in self.sexes)
+
+    def describe(self) -> str:
+        ancestors = "+".join(self.common_ancestors) if self.common_ancestors else "BLANK"
+        kind = "half" if self.half else "full"
+        return (
+            f"{ancestors} ({kind} couple) g_subject={self.subject_generations} "
+            f"g_match={self.match_generations} coeff={self.coefficient:.6g}"
+        )
+
+
+@dataclass(frozen=True)
+class Prediction:
+    """A tester this hypothesis makes a claim about."""
+
+    tester_id: str
+    paths: tuple[DescentPath, ...] = ()
+
+    def effective_paths(self, hypothesis_paths: Sequence[DescentPath]) -> tuple[DescentPath, ...]:
+        return self.paths if self.paths else tuple(hypothesis_paths)
+
+
+@dataclass(frozen=True)
+class Hypothesis:
+    hypothesis_id: str
+    paths: tuple[DescentPath, ...]
+    predictions: tuple[Prediction, ...]
+    description: str | Missing = Missing(Reason.NOT_SUPPLIED, detail="no description given")
+
+    def combined_coefficient(self, tester_id: str | None = None) -> float:
+        """Sum of path coefficients. Sharing is additive across distinct paths."""
+        paths = self.paths_for(tester_id) if tester_id else self.paths
+        return sum(p.coefficient for p in paths)
+
+    def paths_for(self, tester_id: str) -> tuple[DescentPath, ...]:
+        for prediction in self.predictions:
+            if prediction.tester_id == tester_id:
+                return prediction.effective_paths(self.paths)
+        raise HypothesisError(f"{self.hypothesis_id} makes no prediction for {tester_id!r}")
+
+    def expected_cm(self, genome_cm: float, endogamy_baseline: float = 0.0) -> float:
+        """Spec 6.1: sum over paths, plus the endogamy baseline.
+
+        The baseline belongs here because this is the ANALYTIC expectation. The
+        table backend reads an empirical Ashkenazi distribution in which
+        endogamic sharing is already present, and must not add it twice.
+        """
+        return self.combined_coefficient() * genome_cm + endogamy_baseline
+
+    @property
+    def has_male_line_terminus(self) -> bool:
+        return any(p.all_male_descent for p in self.paths)
+
+    def path_model(self, tester_id: str | None = None) -> str:
+        paths = self.paths_for(tester_id) if tester_id else self.paths
+        return "; ".join(p.describe() for p in paths)
+
+    def sex_completeness(self) -> dict[str, Any]:
+        missing = [p.describe() for p in self.paths if not p.sexes_complete]
+        return {
+            "complete": not missing,
+            "incomplete_paths": missing,
+            "note": (
+                "Pedigree sexes are mandatory input to the simulate backend: the "
+                "terminal steps of a paternity hypothesis are male-line, and a "
+                "sex-averaged map will mis-state the distribution (spec 6.3)."
+            ),
+        }
+
+
+def _path_from_dict(raw: dict[str, Any], hypothesis_id: str) -> DescentPath:
+    for key in ("subject_generations", "match_generations"):
+        if key not in raw:
+            raise HypothesisError(f"{hypothesis_id}: a path is missing {key!r}")
+    sexes_raw = raw.get("sexes", [])
+    sexes: list[Sex | Missing] = []
+    for item in sexes_raw:
+        text = str(item).strip().upper()
+        if text in ("M", "F"):
+            sexes.append(Sex(text))
+        else:
+            sexes.append(Missing(Reason.NOT_SUPPLIED, detail=f"sex {item!r} not M or F"))
+    return DescentPath(
+        common_ancestors=tuple(str(a) for a in raw.get("common_ancestors", ())),
+        subject_generations=int(raw["subject_generations"]),
+        match_generations=int(raw["match_generations"]),
+        sexes=tuple(sexes),
+        half=bool(raw.get("half", False)),
+    )
+
+
+def load_hypotheses(path: Path) -> list[Hypothesis]:
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if isinstance(raw, dict) and "hypotheses" in raw:
+        items = raw["hypotheses"]
+    elif isinstance(raw, list):
+        items = raw
+    else:
+        items = [raw]
+
+    out: list[Hypothesis] = []
+    for item in items:
+        hid = str(item.get("hypothesis_id") or item.get("id") or "")
+        if not hid:
+            raise HypothesisError(f"{path.name}: a hypothesis has no hypothesis_id")
+        paths = tuple(_path_from_dict(p, hid) for p in item.get("paths", ()))
+        if not paths:
+            raise HypothesisError(f"{hid}: a hypothesis is a set of paths and this one has none")
+        predictions = tuple(
+            Prediction(
+                tester_id=str(p["tester_id"]),
+                paths=tuple(_path_from_dict(q, hid) for q in p.get("paths", ())),
+            )
+            for p in item.get("predictions", ())
+        )
+        if not predictions:
+            raise HypothesisError(f"{hid}: no predictions, so nothing can be scored")
+        out.append(
+            Hypothesis(
+                hypothesis_id=hid,
+                paths=paths,
+                predictions=predictions,
+                description=item.get("description")
+                or Missing(Reason.NOT_SUPPLIED, detail="no description given"),
+            )
+        )
+    return out

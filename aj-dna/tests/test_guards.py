@@ -1,0 +1,196 @@
+"""Provenance and imputation guards (spec 12.2)."""
+
+from __future__ import annotations
+
+import ast
+import csv
+import re
+from pathlib import Path
+
+import pytest
+
+from ajdna.missing import BLANK, Missing, Reason, is_missing, parse_optional_float, render
+
+PACKAGE = Path(__file__).resolve().parents[1] / "src" / "ajdna"
+
+# Patterns that silently put a value where a measurement is absent.
+FORBIDDEN_PATTERNS = {
+    r"\.fillna\(": "pandas fillna substitutes a default for a missing value",
+    r"nan_to_num": "nan_to_num substitutes a default for a missing value",
+    r"\.interpolate\(\)": "pandas interpolate invents values between observations",
+    r"\bdropna\(": "dropna hides absence instead of reporting it",
+    r"or\s+0\.0\b": "'or 0.0' falls through to a default when a value is absent",
+    r"or\s+0\b(?!\.)": "'or 0' falls through to a default when a value is absent",
+    r"getattr\([^,]+,\s*['\"][a-z_]+['\"],\s*0": "getattr with a numeric default",
+}
+
+
+def python_files() -> list[Path]:
+    return sorted(PACKAGE.glob("*.py"))
+
+
+@pytest.mark.parametrize("path", python_files(), ids=lambda p: p.name)
+def test_no_module_imputes_a_default(path):
+    """Spec 12.2: no code path writes a default in place of a missing value."""
+    source = path.read_text(encoding="utf-8")
+    # Comments and docstrings may name the patterns in order to forbid them.
+    tree = ast.parse(source)
+    docstrings = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            doc = ast.get_docstring(node, clean=False)
+            if doc:
+                docstrings.add(doc)
+    code_lines = []
+    for line in source.splitlines():
+        stripped = line.split("#", 1)[0]
+        if any(stripped.strip() and stripped.strip() in doc for doc in docstrings):
+            continue
+        code_lines.append(stripped)
+    code = "\n".join(code_lines)
+    for doc in docstrings:
+        code = code.replace(doc, "")
+    for pattern, why in FORBIDDEN_PATTERNS.items():
+        found = re.search(pattern, code)
+        assert found is None, f"{path.name}: {found.group(0)!r} -- {why}"
+
+
+def test_the_guard_would_catch_a_violation(tmp_path):
+    """The guard is only worth having if it fails on the thing it forbids."""
+    offender = tmp_path / "offender.py"
+    offender.write_text("def f(x):\n    return x.total or 0.0\n", encoding="utf-8")
+    code = offender.read_text(encoding="utf-8")
+    assert any(re.search(p, code) for p in FORBIDDEN_PATTERNS)
+
+
+def test_a_missing_value_has_no_truth_value():
+    """``value or default`` cannot silently fire on an absent value."""
+    with pytest.raises(TypeError) as exc:
+        bool(Missing(Reason.NOT_TESTED))
+    assert "prohibits imputation" in str(exc.value)
+
+
+def test_an_unparseable_field_is_blank_not_zero():
+    for raw in ("", "   ", "-", "BLANK", "not a number"):
+        value = parse_optional_float(raw)
+        assert is_missing(value)
+        assert value != 0.0
+    assert parse_optional_float("0") == 0.0      # a real zero survives
+
+
+def test_a_measured_zero_is_not_an_absence():
+    assert parse_optional_float("0.0") == 0.0
+    assert not is_missing(parse_optional_float("0.0"))
+
+
+def test_everything_absent_renders_as_blank():
+    assert render(None) == BLANK
+    assert render(Missing(Reason.NOT_AVAILABLE)) == BLANK
+    assert render(12.345, places=2) == "12.35"
+    assert render(True) == "true"
+
+
+@pytest.mark.parametrize("reason", list(Reason))
+def test_every_reason_code_renders_as_blank_with_its_reason(reason):
+    from ajdna.missing import reason_of
+
+    value = Missing(reason)
+    assert render(value) == BLANK
+    assert reason_of(value) == reason.value
+
+
+# ------------------------------------------------------------- provenance
+
+
+def test_no_output_row_lacks_provenance(tmp_path, config, reference, audit, register):
+    """Spec 8.1: every row carries provenance."""
+    from datetime import date
+
+    from ajdna.hypothesis import DescentPath, Hypothesis, Prediction
+    from ajdna.report import write_hypotheses, write_paternal_pool
+    from ajdna.scoring import TableBackend, score_hypothesis
+    from ajdna.types import Band, Match, Platform, Provenance
+
+    match = Match(
+        match_id="T1",
+        kit_id="KIT1",
+        total_cm=272.04,
+        platform=Platform.FTDNA,
+        provenance=Provenance(Path("src.csv"), date(2026, 12, 22), Platform.FTDNA, "test_method"),
+        total_cm_unweighted=Missing(Reason.PLATFORM_LACKS_FIELD),
+        segment_count=12,
+        longest_segment_cm=48.62,
+        x_cm=0.0,
+        confidence_band=Band.RELIABLE,
+    )
+    hypothesis = Hypothesis(
+        "H1", (DescentPath(("A1", "A2"), 3, 3),), (Prediction("T1"),)
+    )
+    backend = TableBackend(reference=reference, audit=audit)
+    score = score_hypothesis(hypothesis, [match], backend, config, audit, register)
+
+    pool_path = write_paternal_pool(tmp_path, [match])
+    hyp_path = write_hypotheses(tmp_path, [score], [match])
+    for path in (pool_path, hyp_path):
+        with path.open(newline="", encoding="utf-8") as fh:
+            rows = list(csv.DictReader(fh))
+        assert rows, path.name
+        for row in rows:
+            assert "provenance" in row, path.name
+            assert row["provenance"] not in ("", "BLANK"), f"{path.name}: {row}"
+            assert "test_method" in row["provenance"]
+
+
+def test_provenance_records_file_date_platform_and_method():
+    from datetime import date
+
+    from ajdna.types import Platform, Provenance
+
+    field = Provenance(
+        Path("/data/export.csv"), date(2026, 12, 22), Platform.ANCESTRY, "ancestry_match_export"
+    ).as_field()
+    assert "export.csv" in field
+    assert "2026-12-22" in field
+    assert "ANCESTRY" in field
+    assert "ancestry_match_export" in field
+
+
+def test_every_reference_table_carries_a_citation_and_a_retrieval_date(reference):
+    for source in (
+        reference.relationships.source,
+        reference.segments.source,
+        reference.haplogroups.source,
+    ):
+        assert source.get("citation")
+        assert source.get("retrieved")
+        assert source.get("version")
+
+
+# ------------------------------------------------------- no magic numbers
+
+
+THRESHOLD_NAMES = (
+    "min_segment_cm", "reliable_min_total_cm", "noise_max_total_cm",
+    "self_match_min_cm", "penalty_predicted_above_observed",
+)
+
+
+@pytest.mark.parametrize("name", THRESHOLD_NAMES)
+def test_thresholds_are_not_hard_coded_in_the_package(name, config):
+    """Spec 12.1: all thresholds live in config.yaml; no literals in code."""
+    found = [p.name for p in python_files() if re.search(rf"{name}\s*[:=]\s*[0-9]", p.read_text())]
+    assert not found, f"{name} appears as a literal in {found}"
+
+
+def test_a_missing_configuration_key_raises_rather_than_defaulting(config):
+    from ajdna.config import ConfigError
+
+    with pytest.raises(ConfigError) as exc:
+        config.get("filter.a_key_that_does_not_exist")
+    assert "no default is supplied" in str(exc.value)
+
+
+def test_a_blank_configuration_value_becomes_missing(config):
+    value = config.get("simulate.map_file")
+    assert is_missing(value)
+    assert value != ""
