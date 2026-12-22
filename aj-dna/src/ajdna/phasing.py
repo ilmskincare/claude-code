@@ -67,6 +67,35 @@ def reconstruct_parent_union(
     return _union(segments)
 
 
+#: What a platform's own parent-side column may say, and what it means here.
+_PLATFORM_SIDE_WORDS: dict[str, Side] = {
+    "paternal": Side.PATERNAL_CANDIDATE,
+    "paternal side": Side.PATERNAL_CANDIDATE,
+    "father": Side.PATERNAL_CANDIDATE,
+    "fathers side": Side.PATERNAL_CANDIDATE,
+    "father's side": Side.PATERNAL_CANDIDATE,
+    "maternal": Side.MATERNAL,
+    "maternal side": Side.MATERNAL,
+    "mother": Side.MATERNAL,
+    "mothers side": Side.MATERNAL,
+    "mother's side": Side.MATERNAL,
+}
+
+
+def platform_parent_side(match: Match) -> Side | None:
+    """The platform's own parental verdict for this match, or None.
+
+    Only an explicitly named parent is read. Ancestry also labels sides
+    "Parent 1" and "Parent 2", which carry no claim about WHICH parent, so
+    they are deliberately not in the table above: mapping them would invent
+    the one fact the label withholds.
+    """
+    raw = match.reported_parent_side
+    if raw is None or is_missing(raw):
+        return None
+    return _PLATFORM_SIDE_WORDS.get(str(raw).strip().lower().rstrip("."))
+
+
 def phase(
     dataset: Dataset,
     config,
@@ -90,6 +119,7 @@ def phase(
     method = config.str_("phasing.method")
     fallback = config.str_("phasing.fallback")
     min_fraction = config.float_("cluster.min_overlap_fraction")
+    accept_platform = config.bool_("phasing.accept_platform_parent_side")
     audit.threshold(
         "phasing.min_overlap_fraction", min_fraction, stage="phasing", applied_to="segment coverage"
     )
@@ -128,15 +158,37 @@ def phase(
     counts = {Side.MATERNAL: 0, Side.PATERNAL_CANDIDATE: 0, Side.UNASSIGNED: 0}
 
     for match in dataset.matches:
+        reported = platform_parent_side(match) if accept_platform else None
         if match.match_id in relatives:
             side = known_side
         elif not match.segments:
-            side = Side.UNASSIGNED
-            audit.record(
-                "phasing_unassigned",
-                match_id=match.match_id,
-                reason="no segment-level data, so coordinate subtraction cannot be applied",
-            )
+            # No coordinates to subtract. If the platform phased this match
+            # itself, take its verdict rather than discarding the match: a
+            # match that reaches no pool is scored by nothing at all.
+            if reported is not None:
+                side = reported
+                audit.record(
+                    "phasing_assignment",
+                    match_id=match.match_id,
+                    side=side.value,
+                    source="platform",
+                    platform=match.platform.value,
+                    reported=str(match.reported_parent_side),
+                    note=(
+                        "no segment data; side taken from the platform's own "
+                        "parental phasing, not computed here (spec 11)"
+                    ),
+                )
+            else:
+                side = Side.UNASSIGNED
+                audit.record(
+                    "phasing_unassigned",
+                    match_id=match.match_id,
+                    reason=(
+                        "no segment-level data, so coordinate subtraction cannot be "
+                        "applied, and no platform parent-side was supplied"
+                    ),
+                )
         else:
             autosomal = [s for s in match.segments if not s.is_x]
             if not autosomal:
@@ -151,7 +203,25 @@ def phase(
                     match_id=match.match_id,
                     covered_fraction=round(weighted, 4),
                     side=side.value,
+                    source="coordinate_subtraction",
                 )
+                # Both determinations exist and disagree. The engine's own
+                # stands, because it was computed from the segments in hand,
+                # but the disagreement is recorded rather than resolved away.
+                if reported is not None and reported is not side:
+                    register.add(
+                        Category.PLATFORM_DISAGREEMENT,
+                        match.match_id,
+                        (
+                            f"{match.platform.value} phased this match "
+                            f"{reported.value}; segment subtraction against "
+                            f"{len(relatives)} known relative(s) puts it "
+                            f"{side.value} at covered fraction "
+                            f"{weighted:.4f}. The engine's own determination "
+                            f"is kept and the match is NOT reclassified."
+                        ),
+                        stage="phasing",
+                    )
         counts[side] = counts.get(side, 0) + 1
         phased.append(replace(match, side=side))
 

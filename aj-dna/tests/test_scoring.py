@@ -91,8 +91,10 @@ def test_half_paths_halve_the_coefficient():
 # ------------------------------------------------------------ the hypothesis
 
 
-def test_a_hypothesis_is_a_set_of_paths_not_a_label(fixtures):
-    hypotheses = load_hypotheses(Path("hypotheses.example.yaml"))
+def test_a_hypothesis_is_a_set_of_paths_not_a_label(project_root):
+    # project_root, not a bare relative path: the latter only resolves when
+    # pytest happens to be run from inside aj-dna/.
+    hypotheses = load_hypotheses(project_root / "hypotheses.example.yaml")
     multi = next(h for h in hypotheses if len(h.paths) > 1)
     assert multi.combined_coefficient() == pytest.approx(
         sum(p.coefficient for p in multi.paths)
@@ -127,6 +129,62 @@ def test_a_hypothesis_with_no_predictions_is_refused(tmp_path):
     with pytest.raises(HypothesisError) as exc:
         load_hypotheses(bad)
     assert "nothing can be scored" in str(exc.value)
+
+
+def _yaml_path(tmp_path, ancestors: str, half: str = "") -> Path:
+    """A one-path hypothesis file with the given common_ancestors and half flag."""
+    bad = tmp_path / "h.yaml"
+    bad.write_text(
+        "hypotheses:\n  - hypothesis_id: H1\n    paths:\n"
+        f"      - common_ancestors: {ancestors}\n{half}"
+        "        subject_generations: 3\n        match_generations: 3\n"
+        "    predictions:\n      - tester_id: T1\n"
+    )
+    return bad
+
+
+def test_one_common_ancestor_without_the_half_flag_is_refused(tmp_path):
+    """``half`` is an explicit flag, so it can disagree with the ancestors named.
+
+    Left unchecked the path scores at twice its true coefficient, which is how
+    a half hypothesis once ranked level with its full counterpart.
+    """
+    with pytest.raises(HypothesisError) as exc:
+        load_hypotheses(_yaml_path(tmp_path, "[A1]"))
+    assert "one common ancestor" in str(exc.value)
+    assert "half: true" in str(exc.value)
+
+
+def test_the_half_flag_with_a_couple_is_refused(tmp_path):
+    with pytest.raises(HypothesisError) as exc:
+        load_hypotheses(_yaml_path(tmp_path, "[A1, A2]", "        half: true\n"))
+    assert "single shared ancestor" in str(exc.value)
+
+
+def test_more_than_two_common_ancestors_is_refused(tmp_path):
+    with pytest.raises(HypothesisError) as exc:
+        load_hypotheses(_yaml_path(tmp_path, "[A, B, C]"))
+    assert "one (half) or" in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    "ancestors,half,expected_coeff",
+    [("[A1, A2]", "", 0.03125), ("[A1]", "        half: true\n", 0.015625)],
+)
+def test_the_matching_forms_load_and_halve_the_coefficient(
+    tmp_path, ancestors, half, expected_coeff
+):
+    """A check that only rejects is not enough: prove the legal forms still work
+    and that the half form is genuinely worth half the full one."""
+    loaded = load_hypotheses(_yaml_path(tmp_path, ancestors, half))
+    assert loaded[0].paths[0].coefficient == pytest.approx(expected_coeff)
+
+
+def test_a_half_path_is_not_described_as_a_couple(tmp_path):
+    loaded = load_hypotheses(_yaml_path(tmp_path, "[A1]", "        half: true\n"))
+    described = loaded[0].paths[0].describe()
+    assert "half, single ancestor" in described
+    assert "couple" not in described
 
 
 def test_over_sharing_does_not_reject_a_hypothesis(reference, config, audit, register):

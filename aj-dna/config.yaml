@@ -44,6 +44,13 @@ phasing:
   # on a paternal candidate is a contradiction, not a weak signal.
   x_on_paternal_is_conflict: true
   x_cm_tolerance: 0.0
+  # Some platforms publish their own parental-phasing verdict (Ancestry
+  # SideView). It is a genetic determination, so it is admissible, but it is
+  # another tool's result: it is used only where this engine cannot phase a
+  # match itself, i.e. where no segment data was supplied. Where both exist
+  # the engine's own subtraction wins and a disagreement is registered as a
+  # conflict rather than resolved silently (spec 8.3).
+  accept_platform_parent_side: true
 
 normalise:
   # Spec 4.3: platform totals are not comparable and must never be pooled.

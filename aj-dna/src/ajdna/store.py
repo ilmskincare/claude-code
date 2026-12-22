@@ -80,6 +80,7 @@ def match_to_json(m: Match) -> dict[str, Any]:
         "x_cm": _enc(m.x_cm),
         "segments": [_enc(s) for s in m.segments],
         "stated_relationship": _enc(m.stated_relationship),
+        "reported_parent_side": _enc(m.reported_parent_side),
         "mean_segment_cm": _enc(m.mean_segment_cm),
         "endogamy_signature": _enc(m.endogamy_signature),
         "side": m.side.value,
@@ -120,6 +121,7 @@ def match_from_json(d: dict[str, Any]) -> Match:
             for s in d["segments"]
         ),
         stated_relationship=_dec_scalar(d["stated_relationship"]),
+        reported_parent_side=_dec_scalar(d.get("reported_parent_side")),
         mean_segment_cm=_dec_scalar(d["mean_segment_cm"]),
         endogamy_signature=_dec_scalar(d["endogamy_signature"]),
         side=Side(d["side"]),

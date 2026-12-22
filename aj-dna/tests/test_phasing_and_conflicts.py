@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date
 from pathlib import Path
 
@@ -9,7 +10,12 @@ import pytest
 
 from ajdna.conflicts import Category, ConflictRegister
 from ajdna.missing import Missing, Reason
-from ajdna.phasing import paternal_pool, phase, reconstruct_parent_union
+from ajdna.phasing import (
+    paternal_pool,
+    phase,
+    platform_parent_side,
+    reconstruct_parent_union,
+)
 from ajdna.store import Dataset
 from ajdna.types import Match, Platform, Provenance, Segment, Side, Verdict
 
@@ -215,3 +221,118 @@ def test_register_rows_render_blank_for_an_unresolved_resolution():
     assert row["resolution"] == "BLANK"
     assert row["bears_on"] == "ALL"
     assert row["resolved"] == "false"
+
+
+# --- the platform's own parental phasing (Ancestry SideView) ---------------
+
+
+def mk_no_segments(match_id, reported, total_cm=210.0):
+    """A match as an Ancestry shared-match export gives it: a total, a parent
+    side, and no coordinates at all."""
+    return Match(
+        match_id=match_id,
+        kit_id="KIT1",
+        total_cm=total_cm,
+        platform=Platform.ANCESTRY,
+        provenance=Provenance(Path("a.csv"), date(2026, 12, 22), Platform.ANCESTRY, "test"),
+        total_cm_unweighted=Missing(Reason.NOT_SUPPLIED),
+        segment_count=Missing(Reason.NOT_SUPPLIED),
+        longest_segment_cm=Missing(Reason.NOT_SUPPLIED),
+        x_cm=Missing(Reason.PLATFORM_LACKS_FIELD),
+        segments=(),
+        reported_parent_side=reported,
+    )
+
+
+def run(dataset, config, audit, register, **kw):
+    return phase(
+        dataset, config, audit, register,
+        known_side=Side.MATERNAL, relative_ids=["MATREL"], work_dir=Path("/tmp"), **kw,
+    )
+
+
+@pytest.mark.parametrize(
+    "reported,expected",
+    [
+        ("Paternal", Side.PATERNAL_CANDIDATE),
+        ("paternal side", Side.PATERNAL_CANDIDATE),
+        ("Father's side", Side.PATERNAL_CANDIDATE),
+        ("Maternal", Side.MATERNAL),
+        ("mother", Side.MATERNAL),
+    ],
+)
+def test_a_platform_parent_side_phases_a_match_with_no_segments(
+    synthetic, config, audit, register, reported, expected
+):
+    """Spec 11: SideView is parental phasing done upstream. Without this the
+    match carries no side, reaches no pool, and is scored by nothing."""
+    synthetic.matches.append(mk_no_segments("ANC1", reported))
+    phased = run(synthetic, config, audit, register)
+    assert {m.match_id: m.side for m in phased.matches}["ANC1"] is expected
+
+
+def test_a_platform_phased_paternal_match_reaches_the_paternal_pool(
+    synthetic, config, audit, register
+):
+    """The point of the exercise: scoring operates on the paternal pool only."""
+    synthetic.matches.append(mk_no_segments("ANC1", "Paternal"))
+    assert "ANC1" in {m.match_id for m in paternal_pool(run(synthetic, config, audit, register))}
+
+
+@pytest.mark.parametrize("reported", ["Parent 1", "Parent 2", "", "unknown", "both"])
+def test_a_label_that_names_no_parent_is_not_guessed_at(
+    synthetic, config, audit, register, reported
+):
+    """Ancestry also labels sides Parent 1 / Parent 2, which withhold WHICH
+    parent. Mapping those would invent the one fact the label omits."""
+    synthetic.matches.append(mk_no_segments("ANC1", reported))
+    phased = run(synthetic, config, audit, register)
+    assert {m.match_id: m.side for m in phased.matches}["ANC1"] is Side.UNASSIGNED
+
+
+def test_a_missing_parent_side_still_goes_unassigned(synthetic, config, audit, register):
+    synthetic.matches.append(mk_no_segments("ANC1", Missing(Reason.PLATFORM_LACKS_FIELD)))
+    phased = run(synthetic, config, audit, register)
+    assert {m.match_id: m.side for m in phased.matches}["ANC1"] is Side.UNASSIGNED
+
+
+def test_the_config_flag_turns_the_whole_behaviour_off(synthetic, config, audit, register):
+    """A switch that cannot be switched off protects nothing (spec 12.1)."""
+    config.data["phasing"]["accept_platform_parent_side"] = False
+    synthetic.matches.append(mk_no_segments("ANC1", "Paternal"))
+    phased = run(synthetic, config, audit, register)
+    assert {m.match_id: m.side for m in phased.matches}["ANC1"] is Side.UNASSIGNED
+
+
+def test_the_engines_own_phasing_wins_and_the_disagreement_is_registered(
+    synthetic, config, audit, register
+):
+    """Spec 8.3: an unresolved conflict is carried, not resolved silently.
+    MAT1 sits inside the known maternal region, so subtraction says MATERNAL
+    whatever the platform claims."""
+    sides = {m.match_id: m for m in synthetic.matches}
+    synthetic.matches[synthetic.matches.index(sides["MAT1"])] = replace(
+        sides["MAT1"], platform=Platform.ANCESTRY, reported_parent_side="Paternal"
+    )
+    phased = run(synthetic, config, audit, register)
+    assert {m.match_id: m.side for m in phased.matches}["MAT1"] is Side.MATERNAL
+    disagreements = [
+        c for c in register.conflicts if c.category == Category.PLATFORM_DISAGREEMENT
+    ]
+    assert disagreements and disagreements[0].subject == "MAT1"
+    assert "NOT reclassified" in disagreements[0].detail
+
+
+def test_the_x_filter_still_fires_on_a_platform_phased_match(
+    synthetic, config, audit, register
+):
+    """Spec 4.2 must not be bypassed by the new route into the paternal pool."""
+    match = mk_no_segments("ANC1", "Paternal")
+    synthetic.matches.append(replace(match, x_cm=14.0))
+    run(synthetic, config, audit, register)
+    assert [c for c in register.conflicts if c.category == Category.X_CHROMOSOME]
+
+
+def test_platform_parent_side_reads_none_when_there_is_nothing_to_read():
+    assert platform_parent_side(mk_no_segments("A", None)) is None
+    assert platform_parent_side(mk_no_segments("A", Missing(Reason.NOT_SUPPLIED))) is None

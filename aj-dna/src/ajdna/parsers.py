@@ -69,7 +69,7 @@ SIGNATURES: dict[str, dict[str, Any]] = {
     },
     "ancestry_match_export": {
         "required": {"shareddnacm"},
-        "any": {"unweightedshareddnacm", "unweightedshareddna"},
+        "any": {"unweightedshareddnacm", "unweightedshareddna", "parentside"},
         "platform": Platform.ANCESTRY,
         "level": "match",
     },
@@ -255,6 +255,7 @@ def _simple_match_parser(
     unweighted_keys: tuple[str, ...] = (),
     x_keys: tuple[str, ...] = (),
     relationship_keys: tuple[str, ...] = (),
+    parent_side_keys: tuple[str, ...] = (),
 ) -> Callable[[Path, str, Any], ParseResult]:
     def parser(path: Path, kit_id: str, config) -> ParseResult:
         matches: list[Match] = []
@@ -297,6 +298,20 @@ def _simple_match_parser(
                         if relationship_keys and _col(row, *relationship_keys)
                         else Missing(Reason.NOT_SUPPLIED, detail="no stated relationship")
                     ),
+                    reported_parent_side=(
+                        _col(row, *parent_side_keys)
+                        if parent_side_keys and _col(row, *parent_side_keys)
+                        else Missing(
+                            Reason.PLATFORM_LACKS_FIELD
+                            if not parent_side_keys
+                            else Reason.NOT_SUPPLIED,
+                            detail=(
+                                f"{platform.value} publishes no parent-side column"
+                                if not parent_side_keys
+                                else "parent side column present but empty for this row"
+                            ),
+                        )
+                    ),
                 )
             )
             identities.append(IdentityRecord(match_id=match_id, display_name=name))
@@ -319,6 +334,9 @@ parse_ancestry_match_export = _simple_match_parser(
     name_keys=("matchname", "name"),
     unweighted_keys=("unweightedshareddnacm", "unweightedshareddna"),
     relationship_keys=("predictedrelationship", "relationship"),
+    # SideView. Ancestry assigns each match to a parent from genetics alone,
+    # which is the same determination stage 2 makes; spec 11 says wrap it.
+    parent_side_keys=("parentside", "parent", "side", "sideview"),
 )
 
 parse_myheritage_export = _simple_match_parser(

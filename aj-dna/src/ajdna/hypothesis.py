@@ -59,9 +59,11 @@ class DescentPath:
 
     def describe(self) -> str:
         ancestors = "+".join(self.common_ancestors) if self.common_ancestors else "BLANK"
-        kind = "half" if self.half else "full"
+        # "half couple" was the old wording and read as a couple of some kind.
+        # A half path descends from one ancestor, so say so.
+        kind = "half, single ancestor" if self.half else "full couple"
         return (
-            f"{ancestors} ({kind} couple) g_subject={self.subject_generations} "
+            f"{ancestors} ({kind}) g_subject={self.subject_generations} "
             f"g_match={self.match_generations} coeff={self.coefficient:.6g}"
         )
 
@@ -137,12 +139,42 @@ def _path_from_dict(raw: dict[str, Any], hypothesis_id: str) -> DescentPath:
             sexes.append(Sex(text))
         else:
             sexes.append(Missing(Reason.NOT_SUPPLIED, detail=f"sex {item!r} not M or F"))
+    ancestors = tuple(str(a) for a in raw.get("common_ancestors", ()))
+    half = bool(raw.get("half", False))
+    # ``half`` is an explicit flag, not inferred from how many ancestors are
+    # named, so the two can disagree. They must not: a half relationship is
+    # descent from ONE shared ancestor and a full one from a couple. Left
+    # unchecked, a path naming one ancestor without half: true is scored at
+    # twice its coefficient and printed as a couple with one name in it, which
+    # is how an earlier run of this engine ranked a half hypothesis level with
+    # its full counterpart.
+    if ancestors:
+        if len(ancestors) == 1 and not half:
+            raise HypothesisError(
+                f"{hypothesis_id}: a path names one common ancestor "
+                f"({ancestors[0]}) but does not set half: true. One ancestor is "
+                "not a couple; scoring it as one doubles the coefficient. Add "
+                "half: true, or name the second ancestor."
+            )
+        if len(ancestors) == 2 and half:
+            raise HypothesisError(
+                f"{hypothesis_id}: a path sets half: true but names "
+                f"{len(ancestors)} common ancestors ({', '.join(ancestors)}). A "
+                "half relationship descends from a single shared ancestor. Drop "
+                "one, or drop half: true."
+            )
+        if len(ancestors) > 2:
+            raise HypothesisError(
+                f"{hypothesis_id}: a path names {len(ancestors)} common ancestors "
+                f"({', '.join(ancestors)}). A descent path takes one (half) or "
+                "two (full couple)."
+            )
     return DescentPath(
-        common_ancestors=tuple(str(a) for a in raw.get("common_ancestors", ())),
+        common_ancestors=ancestors,
         subject_generations=int(raw["subject_generations"]),
         match_generations=int(raw["match_generations"]),
         sexes=tuple(sexes),
-        half=bool(raw.get("half", False)),
+        half=half,
     )
 
 

@@ -114,6 +114,12 @@ class Match:
 
     ``total_cm_unweighted`` is populated only where the platform supplies it
     (Ancestry). Elsewhere it is ``Missing(PLATFORM_LACKS_FIELD)``, never zero.
+
+    ``reported_parent_side`` is the platform's OWN parental-phasing verdict,
+    where it publishes one (Ancestry SideView). It is a genetic determination
+    made upstream, not identity metadata, so spec 1.2 does not bar it; but it
+    is someone else's result, so it is carried verbatim and never merged into
+    a field the engine computes for itself (spec 11).
     """
 
     match_id: str
@@ -127,6 +133,7 @@ class Match:
     x_cm: float | Missing | None = None
     segments: tuple[Segment, ...] = ()
     stated_relationship: str | Missing | None = None
+    reported_parent_side: str | Missing | None = None
 
     # Derived (spec 3.2). Computed by the filter stage, never ingested.
     mean_segment_cm: float | Missing | None = None
