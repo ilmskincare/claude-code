@@ -1,0 +1,20 @@
+# Synthetic pedigree. No real person is represented.
+#
+# G1 and G2 have three children: P1, P2 and P3. The children of P1 and P2 (C1
+# and C2, first cousins) marry and have S. T is the child of P3, and H is a
+# child of G1 by another partner.
+#
+# S therefore reaches T by TWO lines through the same couple, one through each
+# parent, and a hypothesis written by hand as "first cousin once removed"
+# predicts half of what the pedigree does.
+individuals:
+  - {id: G1, sex: M}
+  - {id: G2, sex: F}
+  - {id: P1, father: G1, mother: G2, sex: M}
+  - {id: P2, father: G1, mother: G2, sex: F}
+  - {id: P3, father: G1, mother: G2, sex: M}
+  - {id: H, father: G1, mother: W2, sex: F}
+  - {id: C1, father: P1, mother: M1, sex: M}
+  - {id: C2, father: F2, mother: P2, sex: F}
+  - {id: S, father: C1, mother: C2, sex: M}
+  - {id: T, father: P3, mother: M3, sex: F}

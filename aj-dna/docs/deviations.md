@@ -142,3 +142,24 @@ section then states that the assessment was not carried out rather than standing
 empty: an empty heading reads as "assessed, nothing to report", which is a
 different claim from "not assessed", and section 10's vocabulary distinguishes
 the two everywhere else.
+
+## An exploratory gene drop sits beside, not in place of, Ped-sim
+
+Spec 6.3 makes Ped-sim with sex-specific maps and an interference model
+mandatory for simulation, and spec 11 says external tools are wrapped, not
+reimplemented. `src/ajdna/genedrop.py` is a plain gene drop on a sex-averaged
+map without interference. It is a deviation and is kept separate for that
+reason:
+
+* it is reached only through `ajdna pedigree --simulate`, never through
+  `score --model simulate`, which still returns BLANK when Ped-sim is absent;
+* every result carries the backend name `genedrop_exploratory`, and the audit
+  log records `spec_6_3_compliant: false` beside the seed and replicate count;
+* its map and segment threshold are in `config.yaml` under `genedrop`.
+
+What it is for is the joint distribution. Relatives who descend through one
+of the subject's grandparents rise and fall together with the share of that
+grandparent the subject happened to inherit (correlation about 0.5 between two
+siblings of the grandparent in the tests). Scoring them as independent
+observations counts that one draw several times and yields confident
+probabilities the data do not support.

@@ -107,6 +107,19 @@ scoring:
   verdict_excluded_max_likelihood: 0.02
   random_seed: 20261222
 
+genedrop:
+  # EXPLORATORY gene drop over an explicit pedigree (src/ajdna/genedrop.py).
+  # This is NOT the spec 6.3 backend: the map below is sex-averaged and there
+  # is no interference model. It is used to see the joint distribution of
+  # several related pairs at once, which no single-relationship table gives,
+  # and every result it returns is labelled genedrop_exploratory.
+  # Sex-averaged autosomal lengths in cM, chromosomes 1 to 22 (sum 3,536).
+  chromosome_lengths_cm: [286, 269, 223, 215, 204, 192, 187, 169, 167, 174, 160,
+                          175, 126, 120, 133, 131, 129, 124, 110, 108, 63, 71]
+  # Segments shorter than this are not counted, as on a match list.
+  min_segment_cm: 8.0
+  replicates: 2000
+
 simulate:
   # Spec 6.3: Ped-sim must be invoked with sex-specific genetic maps and a
   # crossover interference model. Both are configurable; neither has a default

@@ -69,6 +69,31 @@ heading with nothing under it.
 | `annotate` | Joins identity metadata, after scoring, to label results only. |
 | `report` | Ranked hypotheses with probabilities, the conflict register, and the Genealogical Proof Standard assessment. |
 
+## Paths from a pedigree
+
+A hypothesis is a set of paths (spec 6.2), and writing that set by hand is
+where endogamy defeats an analysis: a child of two first cousins reaches every
+relative on that side by two lines, and a hypothesis that lists one predicts
+half the sharing. `ajdna pedigree` takes the pedigree itself and enumerates
+every line between any two people in it.
+
+```
+ajdna pedigree --file fixtures/pedigree_cousin_marriage.yaml \
+               --pairs S:T,S:G1 --emit-hypothesis-paths paths.yaml
+```
+
+A couple is counted once, a direct line (parent, grandparent) is a path with
+no steps on one side, and the sum of path coefficients is checked against an
+independent recursive kinship calculation. Where a common ancestor is themself
+inbred the two differ, and the row says so instead of hiding it.
+
+`--simulate` adds an **exploratory** gene drop over the whole pedigree, so
+that several related pairs are measured in the same replicate and the
+correlation between them is kept. It is sex-averaged and has no interference
+model, so it is **not** the spec 6.3 backend, it is never substituted for
+Ped-sim, and every row it writes is labelled `genedrop_exploratory`. Founders
+are unrelated, so its figures are the pedigree component of sharing only.
+
 ## Reference data
 
 `data/` holds versioned tables, each with a `.source.yaml` sidecar carrying its

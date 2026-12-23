@@ -19,11 +19,13 @@ from .clustering import Cluster, all_refusals, cluster_by_overlap, refuse_autocl
 from .config import Config, default_config_path
 from .conflicts import ConflictRegister
 from .filtering import apply_filter
+from .genedrop import simulate_from_config
 from .hypothesis import load_hypotheses
 from .ingest import FilePairingError, ingest_directory
 from .litvak import LitvakModule, SearchState
 from .missing import Missing, Reason, is_missing, render
 from .normalise import normalise
+from .pedigree import PedigreeError, load_pedigree, parse_pairs
 from .phasing import paternal_pool, phase
 from .reference import ReferenceSet
 from .report import (
@@ -303,6 +305,131 @@ def cmd_score(args) -> int:
         print(f"{s.hypothesis_id}: likelihood {render(s.likelihood, places=6)} "
               f"{s.verdict.value}")
     print(f"score: {len(scores)} hypothesis/hypotheses on the {args.model} backend -> {path}")
+    return 0
+
+
+def cmd_pedigree(args) -> int:
+    """Enumerate the paths between pairs in a stated pedigree; optionally simulate them.
+
+    Not a numbered stage and it writes no checkpoint: it reads a pedigree and a
+    list of pairs, and nothing from the subject's data. Its job is to produce
+    the path sets a hypothesis file needs, so they are not written by hand.
+    """
+    import csv
+
+    config = Config.load(args.config)
+    audit = _audit_for(config)
+    try:
+        pedigree = load_pedigree(Path(args.file))
+        pairs = parse_pairs(args.pairs)
+        if not pairs:
+            raise PedigreeError("no pairs given; write them as A:B,C:D")
+        reports = [pedigree.path_report(a, b) for a, b in pairs]
+        observed: dict[tuple[str, str], float] = {}
+        for item in (args.observed.split(",") if args.observed else ()):
+            pair_text, _, value = item.partition("=")
+            (a, b), = parse_pairs(pair_text)
+            observed[(a, b)] = float(value)
+        result = (
+            simulate_from_config(pedigree, pairs, config, audit, replicates=args.replicates)
+            if args.simulate
+            else None
+        )
+    except (PedigreeError, ValueError) as exc:
+        audit.record("pedigree_error", detail=str(exc))
+        audit.close()
+        print(f"pedigree: {exc}", file=sys.stderr)
+        return 2
+
+    genome = config.float_("genome.total_cm")
+    out_dir = config.out_dir()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_path = out_dir / "pedigree_paths.csv"
+    fields = [
+        "subject", "match", "n_paths", "path_model", "coefficient_from_paths",
+        "coefficient_exact", "paths_account_for_all_sharing", "inbred_common_ancestors",
+        "expected_cm_pedigree_only", "backend", "sim_mean_total_cm", "sim_sd_total_cm",
+        "sim_p05_total_cm", "sim_p95_total_cm", "sim_mean_longest_cm", "sim_share_zero",
+        "observed_total_cm", "observed_percentile",
+    ]
+    with out_path.open("w", newline="", encoding="utf-8") as fh:
+        writer = csv.DictWriter(fh, fieldnames=fields)
+        writer.writeheader()
+        for report in reports:
+            row: dict[str, Any] = {
+                "subject": report.subject,
+                "match": report.match,
+                "n_paths": len(report.paths),
+                "path_model": report.describe(),
+                "coefficient_from_paths": f"{report.coefficient_from_paths:.6g}",
+                "coefficient_exact": f"{report.coefficient_exact:.6g}",
+                "paths_account_for_all_sharing": report.consistent,
+                "inbred_common_ancestors": ";".join(report.inbred_apexes) or "none",
+                "expected_cm_pedigree_only": f"{report.coefficient_exact * genome:.1f}",
+            }
+            for key in fields[9:]:
+                row[key] = "BLANK"
+            obs = observed.get((report.subject, report.match))
+            if obs is not None:
+                row["observed_total_cm"] = f"{obs:g}"
+            line = (
+                f"{report.subject}:{report.match}  {len(report.paths)} path(s), "
+                f"coefficient {report.coefficient_exact:.6g}"
+            )
+            if result is not None:
+                dist = result.for_pair(report.subject, report.match)
+                row.update(
+                    backend=result.backend,
+                    sim_mean_total_cm=f"{dist.mean_total:.1f}",
+                    sim_sd_total_cm=f"{dist.sd_total:.1f}",
+                    sim_p05_total_cm=f"{dist.quantile_total(0.05):.1f}",
+                    sim_p95_total_cm=f"{dist.quantile_total(0.95):.1f}",
+                    sim_mean_longest_cm=f"{dist.mean_longest:.1f}",
+                    sim_share_zero=f"{dist.share_zero:.4f}",
+                )
+                line += (
+                    f"; simulated {dist.mean_total:.0f} cM "
+                    f"(5%-95%: {dist.quantile_total(0.05):.0f}-{dist.quantile_total(0.95):.0f})"
+                )
+                if obs is not None:
+                    pct = dist.percentile_of_total(obs)
+                    row["observed_percentile"] = f"{pct:.1f}"
+                    line += f"; observed {obs:g} is at the {pct:.0f}th percentile"
+            if not report.consistent:
+                line += (
+                    "  [paths understate sharing: inbred common ancestor "
+                    f"{', '.join(report.inbred_apexes) or 'present'}]"
+                )
+            writer.writerow(row)
+            print(line)
+            for path in report.paths:
+                print(f"    {path.describe()}")
+            audit.record(
+                "pedigree_paths",
+                subject=report.subject,
+                match=report.match,
+                paths=report.describe(),
+                coefficient_exact=report.coefficient_exact,
+                consistent=report.consistent,
+            )
+
+    if args.emit_hypothesis_paths:
+        import yaml
+
+        emitted = {
+            f"{r.subject}:{r.match}": r.as_hypothesis_paths() for r in reports
+        }
+        Path(args.emit_hypothesis_paths).write_text(
+            yaml.safe_dump(emitted, sort_keys=False), encoding="utf-8"
+        )
+    if result is not None:
+        print(
+            f"pedigree: {result.replicates} replicates, seed {result.seed}, backend "
+            f"{result.backend} ({result.description}). Pedigree sharing only: no "
+            "endogamous background is included."
+        )
+    audit.close()
+    print(f"pedigree: {len(reports)} pair(s) -> {out_path}")
     return 0
 
 
@@ -589,6 +716,26 @@ def build_parser(config_for_help: Config | None = None) -> argparse.ArgumentPars
     p.add_argument("--model", default="table", choices=["table", "simulate"])
     p.add_argument("--hypotheses", required=True)
     p.set_defaults(func=cmd_score)
+
+    p = subs.add_parser(
+        "pedigree",
+        help="enumerate every line of descent between pairs in a stated pedigree",
+    )
+    p.add_argument("--file", required=True, help="pedigree YAML (individuals with father/mother)")
+    p.add_argument("--pairs", required=True, help="comma-separated pairs, written A:B,C:D")
+    p.add_argument(
+        "--simulate",
+        action="store_true",
+        help="also run the exploratory gene drop (not the spec 6.3 Ped-sim backend)",
+    )
+    p.add_argument("--replicates", type=int, default=None, help="override genedrop.replicates")
+    p.add_argument("--observed", default="", help="observed totals, written A:B=639,C:D=277")
+    p.add_argument(
+        "--emit-hypothesis-paths",
+        default="",
+        help="write each pair's path set as YAML, in the form a hypotheses file takes",
+    )
+    p.set_defaults(func=cmd_pedigree)
 
     p = subs.add_parser("ydna", help="stage 7: Y-DNA module")
     p.add_argument("--haplogroup", default="", help="the subject's haplogroup")
