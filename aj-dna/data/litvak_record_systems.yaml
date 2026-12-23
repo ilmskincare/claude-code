@@ -1,0 +1,124 @@
+# Record systems searched by the Litvak and Prussian-Lithuanian module
+# (spec section 10). Availability is a property of the record set, not of the
+# search: NOT AVAILABLE (does not survive) is distinct from NOT DONE (not
+# searched) and from NO RESULT (searched, nothing found).
+version: "1.0"
+retrieved: "2026-12-22"
+
+jurisdictions:
+  russian_empire_lithuania:
+    label: Russian Empire / Lithuania
+    systems:
+      - id: revision_lists
+        label: Revision lists (poll tax censuses)
+        coverage: "1795-1858; earliest extant 1765, next 1784"
+        revisions: 10
+        surnames_from: 1816
+        caveat: >-
+          Many Jewish families were deliberately omitted from revision lists,
+          principally to avoid taxation and conscription. Absence from a
+          revision list is not evidence of absence from the town.
+        print_caveat_on_null_result: true
+      - id: family_lists
+        label: Family lists
+        coverage: "post-1858"
+        note: "Substituted for revision lists after the final 1858 revision."
+      - id: box_candle_tax
+        label: Box and candle tax records
+        coverage: "19th century"
+        note: "Supplement where revision lists are missing."
+      - id: vital_records
+        label: Vital records (births, marriages, divorces, deaths)
+        coverage: "1808-1940"
+      - id: household_registers
+        label: Household registers
+        coverage: "1835-1946"
+      - id: internal_passports
+        label: Internal passports
+        coverage: "1919-1940"
+      - id: court_property
+        label: Court and property records
+        coverage: "various"
+  german_east_prussian:
+    label: German / East Prussian
+    systems:
+      - id: standesamt
+        label: Civil registration (Standesamt)
+        coverage: "from 1874"
+      - id: jewish_community_registers
+        label: Jewish community registers
+        coverage: "pre-1874"
+      - id: citizenship_files
+        label: Citizenship application files
+        coverage: "19th century"
+      - id: gstapk
+        label: Prussian Secret State Archives (Geheimes Staatsarchiv Preussischer Kulturbesitz)
+        coverage: "various"
+      - id: polish_state_archives
+        label: Polish State Archives, formerly German districts
+        coverage: "various"
+
+repositories:
+  - id: lvia
+    label: Lithuanian State Historical Archives (LVIA)
+    inventories: "LitvakSIG publishes inventories"
+  - id: kaunas
+    label: Kaunas Regional Archive
+    inventories: "LitvakSIG publishes inventories"
+
+aggregated_access:
+  - id: all_lithuania_database
+    label: LitvakSIG All Lithuania Database
+    records: 2200000
+    structure: >-
+      14 District Research Groups plus one Guberniya Research Group, matching
+      Russian Empire uyezds and guberniyas (1795-1919), plus independent
+      Lithuania (1919-1940).
+  - id: lithuanian_jewish_records
+    label: "Lithuanian-Jewish Records, 1795-1940"
+    records: 4027833
+  - id: revision_lists_collection
+    label: "Revision Lists, 1795-1942"
+    records: 2218293
+  - id: deaths_collection
+    label: "Deaths, 1808-1940"
+    records: 594724
+  - id: household_registers_collection
+    label: "Household Registers, 1835-1946"
+    records: 355606
+  - id: births_collection
+    label: "Births, 1808-1940"
+    records: 333698
+  - id: internal_passports_collection
+    label: "Internal Passports, 1919-1940"
+    records: 112189
+
+community_size_tilsit:
+  - { year: 1811, jews: 13 }
+  - { year: 1843, jews: 265 }
+  - { year: 1895, jews: 780 }
+
+tilsit_citizenship_sample:
+  period: "1813-1855"
+  applicants: 102
+  already_tilsit_born: 21
+  from_west_prussia: 13
+  from_markisch_friedland: 8
+  from_non_german_regions: 5
+  non_german_share: 0.049
+  conclusion: >-
+    Early Tilsit Jewish settlement was predominantly West Prussian in origin,
+    not Lithuanian.
+  carried_as: counter_evidence
+  must_not_be_suppressed: true
+  scope_limit: >-
+    Later growth, from 265 Jews in 1843 to 780 in 1895, is not characterised by
+    this sample and must be investigated separately rather than assumed to
+    follow it.
+
+region_definition:
+  lithuania_minor:
+    also_called: Prussian Lithuania
+    description: The northernmost part of East Prussia.
+    capital: Tilsit
+    districts: [Memel, Heydekrug, Tilsit, Ragnit]

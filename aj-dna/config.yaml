@@ -1,0 +1,221 @@
+# AJ-DNA configuration. Spec section 12.1: all thresholds, weights, mutation
+# rates, simulation counts, stemming rules and alias tables live here. No
+# literals in code. A missing key is an error, never a silent default.
+version: "1.0"
+
+genome:
+  total_cm: 6800
+
+paths:
+  data_dir: data
+  work_dir: work
+  out_dir: out
+
+reference:
+  relationship_table: ashkenazi_shared_dna_diamond_2022.csv
+  segment_distribution: segment_distribution_paull_2014.csv
+  haplogroup_frequency: haplogroup_frequency_ashkenazi.csv
+  background_model: background_model_ashkenazi.yaml
+  place_aliases: place_aliases.yaml
+  given_names: given_names.yaml
+  litvak_record_systems: litvak_record_systems.yaml
+  # General-population tables are prohibited as a fallback (spec 5.1).
+  allow_general_population_fallback: false
+
+ingest:
+  # Spec 4.1: a subject's own kits must self-match at a parent/child-equivalent
+  # value. Outside this window the files are not the same person and the run
+  # aborts with a file-pairing error.
+  self_match_min_cm: 3400.0
+  self_match_max_cm: 3700.0
+  # Trailing column counts for right-to-left parsing of fixed-tail CSVs whose
+  # name fields may contain commas (spec 4.1, parser requirement).
+  fixed_tail_columns:
+    gedmatch_one_to_many: 7
+    ancestry_match_export: 6
+    myheritage_export: 5
+    ftdna_family_finder: 6
+
+phasing:
+  method: druid            # druid | segment_union
+  fallback: segment_union
+  min_relatives_for_druid: 2
+  # Spec 4.2: for a male subject X descends only from the mother, so X sharing
+  # on a paternal candidate is a contradiction, not a weak signal.
+  x_on_paternal_is_conflict: true
+  x_cm_tolerance: 0.0
+  # Some platforms publish their own parental-phasing verdict (Ancestry
+  # SideView). It is a genetic determination, so it is admissible, but it is
+  # another tool's result: it is used only where this engine cannot phase a
+  # match itself, i.e. where no segment data was supplied. Where both exist
+  # the engine's own subtraction wins and a disagreement is registered as a
+  # conflict rather than resolved silently (spec 8.3).
+  accept_platform_parent_side: true
+
+normalise:
+  # Spec 4.3: platform totals are not comparable and must never be pooled.
+  allow_cross_platform_pooling: false
+  prefer_unweighted_total_when_available: true
+  # Expected distortion envelope, used to flag platform disagreement rather
+  # than to correct totals.
+  expected_total_cm_delta_fraction: 0.35
+  expected_longest_cm_delta_fraction: 0.02
+  # Per-platform matching thresholds. ISOGG maintains a current comparison
+  # table; these are configuration, not code.
+  platform_min_segment_cm:
+    ANCESTRY: 8.0
+    MYHERITAGE: 6.0
+    FTDNA: 7.0
+    GEDMATCH_UPLOAD: 7.0
+    23ANDME: 7.0
+
+filter:
+  min_segment_cm: 15.0
+  strict_min_segment_cm: 23.0
+  # Spec 3.2: endogamy signature is many segments of low mean length.
+  endogamy_signature_min_segment_count: 40
+  endogamy_signature_max_mean_segment_cm: 6.0
+
+bands:
+  # Spec 5.4. Boundaries derive from the 1% / 0.2% linearity breakdown against
+  # a 6,800 cM genome: 1% is 68 cM.
+  reliable_min_total_cm: 68.0
+  reliable_min_longest_cm: 15.0
+  noise_max_total_cm: 14.0      # total_cm strictly below this is NOISE
+  degraded_weight: 0.35          # weight reduction for DEGRADED in scoring
+
+cluster:
+  min_overlap_cm: 15.0
+  min_members_for_triangulation: 3
+  min_overlap_fraction: 0.5
+  # Spec 4.5: co-located segments may lie on different chromosome copies, so a
+  # group is PROVISIONAL until phase is established.
+  default_status: PROVISIONAL
+
+scoring:
+  model: table                   # table | simulate
+  # Spec 4.3 / 6.5: longest segment is the primary statistic.
+  weight_longest_cm: 0.7
+  weight_total_cm: 0.3
+  # Spec 6.5 item 5, asymmetric penalty. The spec's mechanical rule is that a
+  # hypothesis requiring a tester to share MORE than observed is penalised more
+  # heavily than one requiring less. Both multipliers are configuration so the
+  # asymmetry can be reversed without a code change; see docs/asymmetry.md.
+  penalty_predicted_above_observed: 3.0
+  penalty_predicted_below_observed: 1.0
+  verdict_consistent_min_likelihood: 0.20
+  verdict_excluded_max_likelihood: 0.02
+  random_seed: 20261222
+
+genedrop:
+  # EXPLORATORY gene drop over an explicit pedigree (src/ajdna/genedrop.py).
+  # This is NOT the spec 6.3 backend: the map below is sex-averaged and there
+  # is no interference model. It is used to see the joint distribution of
+  # several related pairs at once, which no single-relationship table gives,
+  # and every result it returns is labelled genedrop_exploratory.
+  # Sex-averaged autosomal lengths in cM, chromosomes 1 to 22 (sum 3,536).
+  chromosome_lengths_cm: [286, 269, 223, 215, 204, 192, 187, 169, 167, 174, 160,
+                          175, 126, 120, 133, 131, 129, 124, 110, 108, 63, 71]
+  # Segments shorter than this are not counted, as on a match list.
+  min_segment_cm: 8.0
+  replicates: 2000
+
+simulate:
+  # Spec 6.3: Ped-sim must be invoked with sex-specific genetic maps and a
+  # crossover interference model. Both are configurable; neither has a default
+  # that silently falls back to sex-averaged.
+  pedsim_binary: ped-sim
+  replicates: 10000
+  map_file: BLANK                # sex-specific map; BLANK means NOT AVAILABLE
+  interference_file: BLANK       # crossover interference model
+  require_sex_specific_map: true
+  require_interference_model: true
+  published_effects:
+    interference_sd_reduction: 0.104
+    sex_specific_map_sd_increase: 0.042
+    female_to_male_crossover_ratio: 1.6
+    sixth_cousin_any_ibd_all_female: 0.128
+    sixth_cousin_any_ibd_male_descent: 0.0905
+
+refused_methods:
+  # Spec 6.4. The engine refuses these and states why.
+  wato:
+    label: What Are The Odds (WATO)
+    reason: Documented as very possibly non-functional under endogamy.
+  leeds:
+    label: Leeds Method
+    reason: >-
+      Documented as very likely non-functional; offered only with raised
+      thresholds and an explicit warning, and disabled by default.
+  autocluster:
+    label: Mutual-match autoclustering
+    reason: Non-functional under endogamy.
+    quantitative_basis:
+      ashkenazi_mutual_match_rate: 0.545
+      non_jewish_mutual_match_rate: 0.008
+      match_rate_ratio_controlled: 68
+      mean_matches_ashkenazi: 2777
+      mean_matches_non_jewish: 672
+      icw_match_ratio: 16.1
+      adsa_icw_records_ashkenazi: 3800000
+      adsa_icw_records_non_jewish: 100000
+      statement: >-
+        At an approximately 50 per cent mutual match rate distinct clusters do
+        not form. The failure is in the assumption, not the implementation:
+        mutual matching does not imply recent common ancestry in this
+        population.
+
+ydna:
+  str_thresholds:            # vendor genetic-distance thresholds by marker level
+    12: 2
+    25: 4
+    37: 7
+    67: 10
+    111: 10
+  snp_mutation_rate_years_per_variant: 83.0
+  haplotree_file: BLANK      # resolved at run time; BLANK means BLANK output
+  # Spec 7.2: printed on every STR report.
+  str_caveat: >-
+    Within an Ashkenazi haplogroup, low STR distance does not imply close
+    relationship. Ashkenazi populations have greatly reduced within-haplogroup
+    STR variability, attributed to reduced male effective population size from
+    founder events and endogamy. STR distance is weak evidence; SNP branch
+    position is the resolving instrument.
+  surname_match_strong_max_steps: 2
+
+annotate:
+  # Spec 9.1: metadata may not alter any score.
+  surname_weighted_mode: false
+  stemming_rules:
+    - ["ski", "sk"]
+    - ["sky", "sk"]
+    - ["mann", "man"]
+    - ["sohn", "son"]
+    - ["oe", "o"]
+    - ["ue", "u"]
+    - ["ae", "a"]
+    - ["ck", "k"]
+    - ["tz", "z"]
+    - ["w", "v"]
+  # Beyond the stemming rules the spec lists. Doubled consonants vary freely in
+  # transliteration (Hoffmann / Hofman), but the spec does not name this fold,
+  # so it is off by default and must be turned on deliberately.
+  collapse_doubled_consonants: false
+  umlaut_map:
+    "\u00f6": "o"
+    "\u00fc": "u"
+    "\u00e4": "a"
+    "\u00df": "ss"
+
+litvak:
+  search_jurisdictions: [russian_empire_lithuania, german_east_prussian]
+  # Spec 10.3: the border is permeable for persons and impermeable for record
+  # systems, so both sides are searched for each family.
+  require_both_sides: true
+  print_revision_list_caveat_on_null: true
+
+report:
+  gps: true
+  # Spec 8.3: a hypothesis carrying an unresolved conflict may not be emitted
+  # as CONSISTENT, whatever its likelihood.
+  conflict_blocks_consistent: true

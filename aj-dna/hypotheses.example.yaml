@@ -1,0 +1,46 @@
+# Hypothesis set. A hypothesis is a set of paths, not a relationship label.
+hypotheses:
+  - hypothesis_id: H01
+    description: >-
+      The unidentified paternal grandfather is a son of the Saiger couple of
+      Tilsit, making the subject a second cousin to T01 on one line only.
+    paths:
+      - common_ancestors: [A1, A2]
+        subject_generations: 3
+        match_generations: 3
+        sexes: [M, M, F, M, M, M]
+    predictions:
+      - tester_id: FT0001
+      - tester_id: FT0002
+
+  - hypothesis_id: H07
+    description: >-
+      The same grandfather, with a second line of descent through the Gurwitz
+      couple two generations further back: the multiple-relationship case that
+      is modal in this population.
+    paths:
+      - common_ancestors: [A1, A2]
+        subject_generations: 3
+        match_generations: 5
+        sexes: [M, M, F, M, M, M, M, F]
+      - common_ancestors: [B1, B2]
+        subject_generations: 4
+        match_generations: 4
+        sexes: [M, M, F, F, M, M, M, F]
+    predictions:
+      - tester_id: FT0001
+      - tester_id: FT0002
+      - tester_id: FT0003
+
+  - hypothesis_id: H12
+    description: >-
+      A closer placement: the grandfather is a brother of T01's grandfather,
+      making T01 a first cousin once removed.
+    paths:
+      - common_ancestors: [A1, A2]
+        subject_generations: 2
+        match_generations: 3
+        sexes: [M, M, M, M, F]
+    predictions:
+      - tester_id: FT0001
+      - tester_id: FT0002

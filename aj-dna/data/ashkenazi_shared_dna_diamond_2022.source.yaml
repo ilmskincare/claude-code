@@ -1,0 +1,40 @@
+table_id: ashkenazi_shared_dna_diamond_2022
+source_url: "https://larasgenealogy.blogspot.com/2022/08/ashkenazic-shared-dna-survey-august.html"
+version: "1.0"
+verification: verified
+verification_note: >-
+  Checked against the published post on 22 December 2026. Every cell of
+  every row of this CSV was compared with Table 1 of the August 2022
+  survey (all responses, regardless of Ashkenazic percentage): 105 cells
+  across 15 relationships, all matching exactly, and the post's stated
+  total of 6,455 data points agrees. The published figures are stored at
+  data/verification/diamond_2022_published.json so the comparison can be
+  repeated offline, and test_reference.py asserts it on every run. Note
+  that the source also publishes tables stratified by Ashkenazic
+  percentage; this table is the unstratified one, so it mixes testers of
+  differing Ashkenazic descent.
+retrieved: "2026-12-22"
+citation: >-
+  Lara Diamond, Ashkenazic Shared DNA Survey, August 2022. 6,455 data points
+  contributed by testers of Ashkenazi ancestry.
+data_points: 6455
+population: ashkenazi
+units:
+  total_cm: centimorgans
+  longest_cm: centimorgans
+notes:
+  - >-
+    This table replaces the Shared cM Project for every lookup in this engine.
+    The Shared cM Project is built predominantly on non-endogamous submissions
+    and is an invalid default for an Ashkenazi subject (spec section 5.1).
+  - >-
+    Relationships absent from this table are interpolated within this table
+    only. Falling back to general-population figures is prohibited and is
+    refused in code by reference.interpolate().
+  - >-
+    subject_generations / match_generations give the meiotic distance from the
+    common ancestral couple, for the coefficient model in spec section 6.1.
+    BLANK where the relationship is not a couple-descent path (direct line).
+  - >-
+    Endogamic inflation is relationship-dependent, not multiplicative. No flat
+    multiplier may be applied to a general-population figure to reach these.

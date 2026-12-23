@@ -1,0 +1,31 @@
+table_id: haplogroup_frequency_ashkenazi
+version: "1.0"
+verification: unverified
+verification_note: >-
+  Not taken from a named published compilation. No retrieval was
+  performed. These frequencies are approximate, the rows are not a
+  partition, and the information-content figures computed from them are
+  provisional.
+retrieved: BLANK  # nothing was retrieved; see verification below
+citation: >-
+  Compiled from Behar 2004b, Semino 2004, Shen 2004 and Nebel 2005. Frequencies
+  are approximate and the compilation sources disagree at the margins.
+notes:
+  - >-
+    Frequencies do not sum to 1.0: the rows are not a partition. R1a1, R1b and
+    G2 are nested inside R and G respectively, and the compilation omits minor
+    haplogroups.
+  - >-
+    Ashkenazi populations are more diverse than their European non-Jewish
+    counterparts at both SNP and STR level, but have greatly reduced
+    within-haplogroup STR variability. Low STR distance within an Ashkenazi
+    haplogroup therefore does not imply close relationship (spec section 7.2).
+  - >-
+    No branch-to-clade mapping may be hard-coded. Terminal branch placement is
+    resolved at run time against a haplotree supplied in configuration;
+    unresolvable branches emit BLANK.
+  - >-
+    Levy-Coffman (JoGG 1:12-33, 2005) and Zoossmann-Diskin (Biology Direct
+    5:57, 2010) are retained as sources for frequency compilation and for one
+    quoted Y-chromosome caveat only. Their origin theses must not influence any
+    score.

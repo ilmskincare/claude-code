@@ -1,0 +1,774 @@
+"""Command-line interface (spec section 12.3).
+
+Stages run in order and each writes a checkpoint, so each is independently
+re-runnable and independently testable. ``--help`` states the methods the
+engine refuses and why (spec 6.4).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+from typing import Any, Sequence
+
+from .annotate import Annotator
+from .audit import AuditLog
+from .clustering import Cluster, all_refusals, cluster_by_overlap, refuse_autocluster
+from .config import Config, default_config_path
+from .conflicts import ConflictRegister
+from .filtering import apply_filter
+from .genedrop import simulate_from_config
+from .hypothesis import load_hypotheses
+from .ingest import FilePairingError, ingest_directory
+from .litvak import LitvakModule, SearchState
+from .missing import Missing, Reason, is_missing, render
+from .normalise import normalise
+from .pedigree import PedigreeError, load_pedigree, parse_pairs
+from .phasing import paternal_pool, phase
+from .reference import ReferenceSet
+from .report import (
+    gps_assessment,
+    report_header,
+    write_background,
+    write_clusters,
+    write_conflicts,
+    write_hypotheses,
+    write_paternal_pool,
+    write_report,
+    write_ydna_report,
+)
+from .scoring import make_backend, rank, score_hypothesis
+from .store import Dataset, load, save
+from .types import Band, ClusterStatus, Conflict, Side
+from .ydna import (
+    bigy_assessment,
+    derive_terminal_branch,
+    haplogroup_assessment,
+    str_report,
+    surname_test,
+)
+
+STAGES = (
+    "ingest", "phasing", "normalise", "filter", "cluster", "score", "ydna", "annotate", "report",
+)
+
+EPILOG = """
+Methods this engine refuses (spec 6.4):
+
+{refusals}
+
+Reference data for an Ashkenazi subject is the Ashkenazic Shared DNA Survey.
+General-population tables and general-population tooling are invalid defaults
+and are refused in code.
+"""
+
+
+def _latest_stage(
+    config: Config, *, require: str | None = None, before: str | None = None
+) -> str:
+    """The most recent checkpoint on disk, optionally one carrying a meta key.
+
+    Stages carry their predecessors' metadata forward, so the latest checkpoint
+    holds the Y-DNA and Litvak results as well as the scores. Reading a fixed
+    stage name instead would silently drop whichever stages ran after it.
+
+    ``before`` caps the search below a named stage, and a stage that writes its
+    own checkpoint MUST pass its own name. Without it the search runs the whole
+    list backwards and finds that stage's output from an EARLIER run, which is
+    later in STAGES than its real input: the stage then feeds on itself and a
+    re-run cannot shift it. That is not hypothetical. The ydna stage sat on a
+    stale 3-record file while every upstream stage was re-run around it with 60.
+    """
+    stages = STAGES
+    if before is not None:
+        stages = STAGES[: STAGES.index(before)]
+    for stage in reversed(stages):
+        path = config.work_dir() / f"{stage}.json"
+        if not path.is_file():
+            continue
+        if require is None:
+            return stage
+        import json as _json
+
+        if require in _json.loads(path.read_text(encoding="utf-8")).get("meta", {}):
+            return stage
+    raise FileNotFoundError(
+        f"no checkpoint carries {require!r}. Run the stage that produces it first."
+    )
+
+
+def _register_from(dataset: Dataset) -> ConflictRegister:
+    register = ConflictRegister()
+    register.conflicts = list(dataset.conflicts)
+    return register
+
+
+def _load_reference(config, audit):
+    """Load the reference set and warn, on stderr, about anything unchecked.
+
+    Printed every time rather than once, and to stderr so it survives a piped
+    run. A caveat that only reaches the report is missed by whoever reads the
+    terminal and stops there.
+    """
+    reference = ReferenceSet.load(config)
+    unverified = reference.unverified()
+    for name, state, filename, _note in unverified:
+        audit.record("reference_verification", table=name, state=state, file=filename)
+    if unverified:
+        names = ", ".join(n for n, _s, _f, _n in unverified)
+        print(
+            f"WARNING: reference data not verified against its sources ({names}). "
+            f"Every figure produced by this run is provisional. See the report "
+            f"header for detail.",
+            file=sys.stderr,
+        )
+    return reference
+
+
+def _audit_for(config: Config) -> AuditLog:
+    return AuditLog(path=config.out_dir() / "audit.log").open()
+
+
+def _finish(dataset: Dataset, register: ConflictRegister, config: Config, stage: str, audit: AuditLog) -> Path:
+    dataset.conflicts = list(register.conflicts)
+    path = save(dataset, config.work_dir(), stage)
+    audit.record("checkpoint", stage=stage, file=str(path))
+    audit.close()
+    return path
+
+
+# --------------------------------------------------------------------------
+# Stage commands
+# --------------------------------------------------------------------------
+
+
+def cmd_ingest(args) -> int:
+    config = Config.load(args.config)
+    audit = _audit_for(config)
+    audit.seed(config.int_("scoring.random_seed"))
+    register = ConflictRegister()
+    try:
+        dataset = ingest_directory(
+            Path(args.in_dir),
+            config,
+            audit,
+            kit_id=args.kit_id,
+            subject_kit_ids=tuple(args.subject_kits.split(",")) if args.subject_kits else (),
+            register=register,
+        )
+    except FilePairingError as exc:
+        audit.close()
+        print(f"ABORTED: {exc}", file=sys.stderr)
+        return 2
+    path = _finish(dataset, register, config, "ingest", audit)
+    print(f"ingest: {len(dataset.matches)} match(es), {len(dataset.ystr)} Y-STR, "
+          f"{len(dataset.bigy)} Big Y -> {path}")
+    return 0
+
+
+def cmd_phase(args) -> int:
+    config = Config.load(args.config)
+    audit = _audit_for(config)
+    dataset = load(config.work_dir(), "ingest")
+    register = _register_from(dataset)
+    side = Side.MATERNAL if args.side.lower() == "maternal" else Side.PATERNAL_CANDIDATE
+    dataset = phase(
+        dataset,
+        config,
+        audit,
+        register,
+        known_side=side,
+        relative_ids=tuple(t for t in args.testers.split(",") if t) if args.testers else (),
+        work_dir=config.work_dir(),
+        subject_is_male=not args.subject_female,
+    )
+    path = _finish(dataset, register, config, "phasing", audit)
+    pool = paternal_pool(dataset)
+    print(f"phase: paternal pool {len(pool)} of {len(dataset.matches)}; "
+          f"{len(register)} conflict(s) -> {path}")
+    return 0
+
+
+def cmd_normalise(args) -> int:
+    config = Config.load(args.config)
+    audit = _audit_for(config)
+    dataset = load(config.work_dir(), "phasing")
+    register = _register_from(dataset)
+    dataset = normalise(dataset, config, audit, register)
+    path = _finish(dataset, register, config, "normalise", audit)
+    print(f"normalise: platforms {dataset.meta['normalise']['platforms']} -> {path}")
+    return 0
+
+
+def cmd_filter(args) -> int:
+    config = Config.load(args.config)
+    audit = _audit_for(config)
+    reference = _load_reference(config, audit)
+    dataset = load(config.work_dir(), "normalise")
+    register = _register_from(dataset)
+    if args.min_segment is not None:
+        config.data["filter"]["min_segment_cm"] = float(args.min_segment)
+        audit.record("config_override", key="filter.min_segment_cm", value=float(args.min_segment))
+    scored, degraded, background = apply_filter(
+        dataset, config, audit, register, reference, strict=args.strict
+    )
+    path = _finish(dataset, register, config, "filter", audit)
+    print(f"filter: scored {len(scored)}, degraded {len(degraded)}, background "
+          f"{len(background)} -> {path}")
+    return 0
+
+
+def cmd_cluster(args) -> int:
+    config = Config.load(args.config)
+    audit = _audit_for(config)
+    dataset = load(config.work_dir(), "filter")
+    register = _register_from(dataset)
+    if args.autocluster:
+        print(refuse_autocluster(config, audit), file=sys.stderr)
+        audit.close()
+        return 2
+    clusters = cluster_by_overlap(paternal_pool(dataset) or dataset.matches, config, audit)
+    dataset.meta["clusters"] = [
+        {
+            "cluster_id": c.cluster_id,
+            "chromosome": c.chromosome,
+            "start_bp": c.start_bp,
+            "end_bp": c.end_bp,
+            "members": list(c.members),
+            "total_cm": c.total_cm,
+            "status": c.status.value,
+            "caveat": c.caveat,
+        }
+        for c in clusters
+    ]
+    path = _finish(dataset, register, config, "cluster", audit)
+    write_clusters(config.out_dir(), clusters)
+    print(f"cluster: {len(clusters)} segment-overlap group(s), all "
+          f"{config.str_('cluster.default_status')} -> {path}")
+    return 0
+
+
+def cmd_score(args) -> int:
+    config = Config.load(args.config)
+    audit = _audit_for(config)
+    reference = _load_reference(config, audit)
+    dataset = load(config.work_dir(), "cluster")
+    register = _register_from(dataset)
+    pool = paternal_pool(dataset) or dataset.matches
+    backend = make_backend(args.model, reference, config, audit, config.work_dir())
+    floor = reference.background.floor(config.float_("filter.min_segment_cm"))
+    scores = rank(
+        [
+            score_hypothesis(
+                h, pool, backend, config, audit, register, endogamy_baseline=floor.coalescent_cm
+            )
+            for h in load_hypotheses(Path(args.hypotheses))
+        ]
+    )
+    dataset.meta["scores"] = [
+        {
+            "hypothesis_id": s.hypothesis_id,
+            "likelihood": None if is_missing(s.likelihood) else float(s.likelihood),
+            "verdict": s.verdict.value,
+            "reason": s.reason,
+            "backend": s.backend,
+            "path_model": s.path_model,
+            "expected_range": s.expected_range,
+            "conflicts": list(s.conflicts),
+            "sex_completeness": s.sex_completeness,
+            "testers": [
+                {
+                    "tester_id": t.tester_id,
+                    "observed_total_cm": t.observed_total_cm,
+                    "score": None if is_missing(t.score) else float(t.score),
+                    "band": t.band.value,
+                    "direction_total": t.direction_total,
+                    "direction_longest": t.direction_longest,
+                }
+                for t in s.testers
+            ],
+        }
+        for s in scores
+    ]
+    dataset.meta["hypotheses_file"] = str(args.hypotheses)
+    path = _finish(dataset, register, config, "score", audit)
+    annotator = Annotator.from_config(config)
+    write_hypotheses(config.out_dir(), scores, pool, annotator, dataset.identities)
+    write_paternal_pool(config.out_dir(), pool)
+    write_background(
+        config.out_dir(), [m for m in dataset.matches if m.confidence_band is Band.NOISE], floor
+    )
+    write_conflicts(config.out_dir(), register)
+    for s in scores:
+        print(f"{s.hypothesis_id}: likelihood {render(s.likelihood, places=6)} "
+              f"{s.verdict.value}")
+    print(f"score: {len(scores)} hypothesis/hypotheses on the {args.model} backend -> {path}")
+    return 0
+
+
+def cmd_pedigree(args) -> int:
+    """Enumerate the paths between pairs in a stated pedigree; optionally simulate them.
+
+    Not a numbered stage and it writes no checkpoint: it reads a pedigree and a
+    list of pairs, and nothing from the subject's data. Its job is to produce
+    the path sets a hypothesis file needs, so they are not written by hand.
+    """
+    import csv
+
+    config = Config.load(args.config)
+    audit = _audit_for(config)
+    try:
+        pedigree = load_pedigree(Path(args.file))
+        pairs = parse_pairs(args.pairs)
+        if not pairs:
+            raise PedigreeError("no pairs given; write them as A:B,C:D")
+        reports = [pedigree.path_report(a, b) for a, b in pairs]
+        observed: dict[tuple[str, str], float] = {}
+        for item in (args.observed.split(",") if args.observed else ()):
+            pair_text, _, value = item.partition("=")
+            (a, b), = parse_pairs(pair_text)
+            observed[(a, b)] = float(value)
+        result = (
+            simulate_from_config(pedigree, pairs, config, audit, replicates=args.replicates)
+            if args.simulate
+            else None
+        )
+    except (PedigreeError, ValueError) as exc:
+        audit.record("pedigree_error", detail=str(exc))
+        audit.close()
+        print(f"pedigree: {exc}", file=sys.stderr)
+        return 2
+
+    genome = config.float_("genome.total_cm")
+    out_dir = config.out_dir()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_path = out_dir / "pedigree_paths.csv"
+    fields = [
+        "subject", "match", "n_paths", "path_model", "coefficient_from_paths",
+        "coefficient_exact", "paths_account_for_all_sharing", "inbred_common_ancestors",
+        "expected_cm_pedigree_only", "backend", "sim_mean_total_cm", "sim_sd_total_cm",
+        "sim_p05_total_cm", "sim_p95_total_cm", "sim_mean_longest_cm", "sim_share_zero",
+        "observed_total_cm", "observed_percentile",
+    ]
+    with out_path.open("w", newline="", encoding="utf-8") as fh:
+        writer = csv.DictWriter(fh, fieldnames=fields)
+        writer.writeheader()
+        for report in reports:
+            row: dict[str, Any] = {
+                "subject": report.subject,
+                "match": report.match,
+                "n_paths": len(report.paths),
+                "path_model": report.describe(),
+                "coefficient_from_paths": f"{report.coefficient_from_paths:.6g}",
+                "coefficient_exact": f"{report.coefficient_exact:.6g}",
+                "paths_account_for_all_sharing": report.consistent,
+                "inbred_common_ancestors": ";".join(report.inbred_apexes) or "none",
+                "expected_cm_pedigree_only": f"{report.coefficient_exact * genome:.1f}",
+            }
+            for key in fields[9:]:
+                row[key] = "BLANK"
+            obs = observed.get((report.subject, report.match))
+            if obs is not None:
+                row["observed_total_cm"] = f"{obs:g}"
+            line = (
+                f"{report.subject}:{report.match}  {len(report.paths)} path(s), "
+                f"coefficient {report.coefficient_exact:.6g}"
+            )
+            if result is not None:
+                dist = result.for_pair(report.subject, report.match)
+                row.update(
+                    backend=result.backend,
+                    sim_mean_total_cm=f"{dist.mean_total:.1f}",
+                    sim_sd_total_cm=f"{dist.sd_total:.1f}",
+                    sim_p05_total_cm=f"{dist.quantile_total(0.05):.1f}",
+                    sim_p95_total_cm=f"{dist.quantile_total(0.95):.1f}",
+                    sim_mean_longest_cm=f"{dist.mean_longest:.1f}",
+                    sim_share_zero=f"{dist.share_zero:.4f}",
+                )
+                line += (
+                    f"; simulated {dist.mean_total:.0f} cM "
+                    f"(5%-95%: {dist.quantile_total(0.05):.0f}-{dist.quantile_total(0.95):.0f})"
+                )
+                if obs is not None:
+                    pct = dist.percentile_of_total(obs)
+                    row["observed_percentile"] = f"{pct:.1f}"
+                    line += f"; observed {obs:g} is at the {pct:.0f}th percentile"
+            if not report.consistent:
+                line += (
+                    "  [paths understate sharing: inbred common ancestor "
+                    f"{', '.join(report.inbred_apexes) or 'present'}]"
+                )
+            writer.writerow(row)
+            print(line)
+            for path in report.paths:
+                print(f"    {path.describe()}")
+            audit.record(
+                "pedigree_paths",
+                subject=report.subject,
+                match=report.match,
+                paths=report.describe(),
+                coefficient_exact=report.coefficient_exact,
+                consistent=report.consistent,
+            )
+
+    if args.emit_hypothesis_paths:
+        import yaml
+
+        emitted = {
+            f"{r.subject}:{r.match}": r.as_hypothesis_paths() for r in reports
+        }
+        Path(args.emit_hypothesis_paths).write_text(
+            yaml.safe_dump(emitted, sort_keys=False), encoding="utf-8"
+        )
+    if result is not None:
+        print(
+            f"pedigree: {result.replicates} replicates, seed {result.seed}, backend "
+            f"{result.backend} ({result.description}). Pedigree sharing only: no "
+            "endogamous background is included."
+        )
+    audit.close()
+    print(f"pedigree: {len(reports)} pair(s) -> {out_path}")
+    return 0
+
+
+def cmd_ydna(args) -> int:
+    config = Config.load(args.config)
+    audit = _audit_for(config)
+    reference = _load_reference(config, audit)
+    stage = _latest_stage(config, before="ydna")
+    dataset = load(config.work_dir(), stage)
+    audit.record("ydna_source", stage=stage)
+    register = _register_from(dataset)
+    annotator = Annotator.from_config(config)
+
+    report = str_report(dataset.ystr, config, audit) if dataset.ystr else None
+    # An explicit --haplogroup wins. Failing that, try to derive the branch from
+    # the subject's own positive SNP calls and the branches his Big Y matches sit
+    # on. That is computed from supplied files on every run, so it is not the
+    # hard-coded branch-to-clade mapping spec 7 forbids. Deriving nothing leaves
+    # it BLANK rather than guessing (spec 3.3).
+    derived = None
+    if not args.haplogroup:
+        derived = derive_terminal_branch(
+            dataset.meta.get("subject", {}).get("snp_calls", {}).get("positive", ()),
+            dataset.bigy,
+            audit,
+        )
+    subject_haplogroup: str | Missing
+    if args.haplogroup:
+        subject_haplogroup = args.haplogroup
+    elif derived is not None:
+        subject_haplogroup = derived.name
+    else:
+        subject_haplogroup = Missing(
+            Reason.NOT_TESTED,
+            detail=(
+                "no --haplogroup given, and no branch could be derived: no "
+                "branch carried by a Big Y match is named for a SNP the "
+                "subject called positive"
+            ),
+        )
+    assessment = haplogroup_assessment(subject_haplogroup, reference, config, audit)
+    bigy = bigy_assessment(dataset.bigy, subject_haplogroup, config, audit)
+    surnames = [
+        surname_test(stem, dataset.ystr, dataset.identities, config, audit,
+                     stem_fn=annotator.stemmer.stem)
+        for stem in (args.surnames.split(",") if args.surnames else [])
+    ]
+    path = write_ydna_report(config.out_dir(), report, assessment, bigy, surnames)
+    dataset.meta["ydna"] = {
+        "haplogroup": render(subject_haplogroup),
+        "haplogroup_source": (
+            "supplied with --haplogroup" if args.haplogroup
+            else derived.basis if derived is not None
+            else "BLANK"
+        ),
+        "discriminating_power_bits": render(assessment.discriminating_power_bits, places=3),
+        "str_pattern_detected": report.pattern.detected if report else False,
+        "surnames_tested": [s.stem for s in surnames],
+        "strong_positive": [s.stem for s in surnames if s.strong_positive],
+    }
+    _finish(dataset, register, config, "ydna", audit)
+    print(f"ydna: {len(dataset.ystr)} Y-STR, {len(dataset.bigy)} Big Y -> {path}")
+    return 0
+
+
+def cmd_litvak(args) -> int:
+    config = Config.load(args.config)
+    audit = _audit_for(config)
+    module = LitvakModule.load(config)
+    surnames = [s.strip() for s in Path(args.surnames).read_text(encoding="utf-8").split("\n") if s.strip()]
+    places = [p.strip() for p in Path(args.places).read_text(encoding="utf-8").split("\n") if p.strip()]
+    plan = module.plan(surnames, places)
+    entries = module.apply_log(plan, Path(args.log) if args.log else None, audit)
+    gaps = module.assert_both_sides(entries, audit)
+    hypotheses = module.origin_hypotheses(entries, audit)
+    text = module.report(entries, hypotheses, gaps, audit)
+    out = config.out_dir() / "litvak_report.md"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(text, encoding="utf-8")
+
+    try:
+        stage = _latest_stage(config)
+    except FileNotFoundError:
+        stage = None
+    if stage is not None:
+        dataset = load(config.work_dir(), stage)
+        dataset.meta["litvak"] = {
+            "entries": [
+                {
+                    "surname": e.surname,
+                    "place": e.place,
+                    "system_id": e.system_id,
+                    "state": e.state.value,
+                    "detail": None if is_missing(e.detail) else str(e.detail),
+                }
+                for e in entries
+            ],
+            "origin_hypotheses": [h.origin_id for h in hypotheses],
+            "cross_border_gaps": list(gaps),
+        }
+        save(dataset, config.work_dir(), stage)
+    audit.close()
+    counts = {s.value: sum(1 for e in entries if e.state is s) for s in SearchState}
+    print(f"litvak: {counts} -> {out}")
+    return 0
+
+
+def cmd_report(args) -> int:
+    config = Config.load(args.config)
+    audit = _audit_for(config)
+    reference = _load_reference(config, audit)
+    stage = _latest_stage(config, require="scores", before="report")
+    dataset = load(config.work_dir(), stage)
+    audit.record("report_source", stage=stage, meta_keys=sorted(dataset.meta))
+    register = _register_from(dataset)
+    annotator = Annotator.from_config(config)
+    module = LitvakModule.load(config)
+
+    stored = dataset.meta.get("litvak", {}).get("entries", [])
+    from .litvak import SearchEntry
+
+    entries = [
+        SearchEntry(
+            surname=e["surname"],
+            place=e["place"],
+            system_id=e["system_id"],
+            state=SearchState(e["state"]),
+            detail=e.get("detail") or Missing(
+                Reason.NOT_SUPPLIED,
+                detail="no detail recorded",
+            ),
+            citation=Missing(
+                Reason.NOT_SUPPLIED,
+                detail="see litvak_report.md",
+            ),
+        )
+        for e in stored
+    ]
+
+    scores = _scores_from_meta(dataset)
+    ydna_summary = _ydna_summary(dataset)
+    gps = [
+        gps_assessment(s, register, entries, module, ydna_summary=ydna_summary) for s in scores
+    ] if args.gps else []
+    header = report_header(config, reference, annotator, config.int_("scoring.random_seed"))
+    discriminators = [d for d in (args.discriminators.split(";") if args.discriminators else []) if d]
+    path = write_report(config.out_dir(), header, gps, scores, discriminators)
+    write_conflicts(config.out_dir(), register)
+    audit.close()
+    print(f"report: {len(scores)} hypothesis/hypotheses, {len(register)} conflict(s) -> {path}")
+    return 0
+
+
+def _scores_from_meta(dataset: Dataset):
+    """Rebuild the hypothesis scores recorded at the score stage."""
+    from .scoring import HypothesisScore, TesterScore
+    from .types import Verdict
+
+    out = []
+    for raw in dataset.meta.get("scores", []):
+        testers = tuple(
+            TesterScore(
+                tester_id=t["tester_id"],
+                observed_total_cm=t["observed_total_cm"],
+                observed_longest_cm=Missing(
+                    Reason.NOT_SUPPLIED,
+                    detail="see hypotheses.csv",
+                ),
+                expected_total=Missing(
+                    Reason.NOT_SUPPLIED,
+                    detail="see hypotheses.csv",
+                ),
+                expected_longest=Missing(
+                    Reason.NOT_SUPPLIED,
+                    detail="see hypotheses.csv",
+                ),
+                percentile_total=Missing(
+                    Reason.NOT_SUPPLIED, detail=""
+                ),
+                percentile_longest=Missing(
+                    Reason.NOT_SUPPLIED, detail=""
+                ),
+                component_total=Missing(
+                    Reason.NOT_SUPPLIED, detail=""
+                ),
+                component_longest=Missing(
+                    Reason.NOT_SUPPLIED, detail=""
+                ),
+                score=t["score"] if t["score"] is not None else Missing(
+                    Reason.NOT_COMPUTABLE, detail=""
+                ),
+                band=Band(t["band"]),
+                weight=1.0,
+                direction_total=t.get("direction_total", "BLANK"),
+                direction_longest=t.get("direction_longest", "BLANK"),
+                penalty_applied=Missing(
+                    Reason.NOT_SUPPLIED, detail=""
+                ),
+                backend=raw["backend"],
+                path_model=raw["path_model"],
+            )
+            for t in raw.get("testers", [])
+        )
+        out.append(
+            HypothesisScore(
+                hypothesis_id=raw["hypothesis_id"],
+                likelihood=raw["likelihood"] if raw["likelihood"] is not None else Missing(
+                    Reason.NOT_COMPUTABLE,
+                    detail="not scored",
+                ),
+                verdict=Verdict(raw["verdict"]),
+                reason=raw["reason"],
+                testers=testers,
+                backend=raw["backend"],
+                path_model=raw["path_model"],
+                expected_range=raw["expected_range"],
+                conflicts=tuple(raw["conflicts"]),
+                sex_completeness=raw["sex_completeness"],
+            )
+        )
+    return out
+
+
+def _ydna_summary(dataset: Dataset) -> str:
+    ydna = dataset.meta.get("ydna")
+    if not ydna:
+        return "BLANK (the ydna stage has not been run)."
+    return (
+        f"haplogroup {ydna['haplogroup']} carrying "
+        f"{ydna['discriminating_power_bits']} bits; surname stems tested "
+        f"{ydna['surnames_tested'] or 'none'}; strong positive "
+        f"{ydna['strong_positive'] or 'none'}."
+    )
+
+
+# --------------------------------------------------------------------------
+# Parser
+# --------------------------------------------------------------------------
+
+
+def build_parser(config_for_help: Config | None = None) -> argparse.ArgumentParser:
+    try:
+        refusals = all_refusals(config_for_help or Config.load(default_config_path()))
+    except Exception:  # pragma: no cover - help must never fail
+        refusals = "(refused methods are listed in config.yaml)"
+    parser = argparse.ArgumentParser(
+        prog="ajdna",
+        description=(
+            "A relationship-inference engine for autosomal and Y-chromosome DNA in "
+            "endogamous Ashkenazi populations. Genetic data is primary; identity "
+            "metadata is joined last and influences no numeric score."
+        ),
+        epilog=EPILOG.format(refusals=refusals),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument("--config", default=str(default_config_path()), help="path to config.yaml")
+    subs = parser.add_subparsers(dest="command", required=True)
+
+    p = subs.add_parser("ingest", help="stage 1: read source files")
+    p.add_argument("--in", dest="in_dir", required=True, help="directory of source exports")
+    p.add_argument("--kit-id", default="SUBJECT", help="the subject's kit identifier")
+    p.add_argument("--subject-kits", default="", help="comma-separated kit ids for the self-match assertion")
+    p.set_defaults(func=cmd_ingest)
+
+    p = subs.add_parser("phase", help="stage 2: parental phasing")
+    p.add_argument("--side", default="maternal", choices=["maternal", "paternal"])
+    p.add_argument("--testers", default="", help="comma-separated relatives of the known side")
+    p.add_argument("--subject-female", action="store_true", help="the X filter as specified applies to a male subject")
+    p.set_defaults(func=cmd_phase)
+
+    p = subs.add_parser("normalise", help="stage 3: platform normalisation")
+    p.set_defaults(func=cmd_normalise)
+
+    p = subs.add_parser("filter", help="stage 4: thresholds and confidence bands")
+    p.add_argument("--min-segment", type=float, default=None)
+    p.add_argument("--strict", action="store_true", help="use the strict segment threshold")
+    p.set_defaults(func=cmd_filter)
+
+    p = subs.add_parser("cluster", help="stage 5: segment-overlap clustering")
+    p.add_argument("--autocluster", action="store_true", help="refused; prints why")
+    p.set_defaults(func=cmd_cluster)
+
+    p = subs.add_parser("score", help="stage 6: score hypotheses")
+    p.add_argument("--model", default="table", choices=["table", "simulate"])
+    p.add_argument("--hypotheses", required=True)
+    p.set_defaults(func=cmd_score)
+
+    p = subs.add_parser(
+        "pedigree",
+        help="enumerate every line of descent between pairs in a stated pedigree",
+    )
+    p.add_argument("--file", required=True, help="pedigree YAML (individuals with father/mother)")
+    p.add_argument("--pairs", required=True, help="comma-separated pairs, written A:B,C:D")
+    p.add_argument(
+        "--simulate",
+        action="store_true",
+        help="also run the exploratory gene drop (not the spec 6.3 Ped-sim backend)",
+    )
+    p.add_argument("--replicates", type=int, default=None, help="override genedrop.replicates")
+    p.add_argument("--observed", default="", help="observed totals, written A:B=639,C:D=277")
+    p.add_argument(
+        "--emit-hypothesis-paths",
+        default="",
+        help="write each pair's path set as YAML, in the form a hypotheses file takes",
+    )
+    p.set_defaults(func=cmd_pedigree)
+
+    p = subs.add_parser("ydna", help="stage 7: Y-DNA module")
+    p.add_argument("--haplogroup", default="", help="the subject's haplogroup")
+    p.add_argument("--surnames", default="", help="comma-separated surname stems to test")
+    p.set_defaults(func=cmd_ydna)
+
+    p = subs.add_parser("litvak", help="Litvak and Prussian-Lithuanian records module")
+    p.add_argument("--surnames", required=True, help="file of surnames, one per line")
+    p.add_argument("--places", required=True, help="file of places, one per line")
+    p.add_argument("--log", default="", help="researcher search log (YAML)")
+    p.set_defaults(func=cmd_litvak)
+
+    p = subs.add_parser("report", help="stage 9: report")
+    p.add_argument(
+        "--gps",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=(
+            "emit the Genealogical Proof Standard assessment (spec 8.2 requires it, so it "
+            "is on by default; --no-gps suppresses it and the report says so)"
+        ),
+    )
+    p.add_argument("--discriminators", default="", help="semicolon-separated non-genetic discriminators used")
+    p.set_defaults(func=cmd_report)
+
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    return int(args.func(args))
+
+
+if __name__ == "__main__":  # pragma: no cover
+    raise SystemExit(main())

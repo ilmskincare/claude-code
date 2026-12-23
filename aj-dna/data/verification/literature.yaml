@@ -1,0 +1,80 @@
+# Sources supplied or consulted, what each supports, and its licence.
+#
+# Kept apart from the reference tables on purpose: a citation records where a
+# figure came from, this file records what a source can and cannot be used for.
+# The two questions have different answers and conflating them is how an
+# unlicensed figure ends up in a product.
+
+sources:
+
+  - id: paull_tannenbaum_briskman_2014
+    citation: >-
+      Jeffrey Mark Paull, Gaye Tannenbaum and Jeffrey Briskman, "Why Autosomal
+      DNA Test Results Are Significantly Different for Ashkenazi Jews",
+      AVOTAYNU Volume XXX, Number 1, Spring 2014, pages 12 to 18.
+    supplied_by: user
+    supports:
+      - segment_distribution_paull_2014.csv, verified cell by cell against
+        Table 2 on page 14
+      - the sign inversion at 15 cM, which is the published negative difference
+      - the roughly two-fold difference in mean shared autosomal DNA
+        (79.7 cM against 43.3 cM) and in segment count (21.6 against 11.4)
+    licence: journal article, all rights reserved
+    licence_note: >-
+      The measured values are facts and are used as such. The article's text
+      and tables are not reproduced. Anyone shipping this commercially should
+      still confirm the position on substantial extraction from a published
+      table, which is a question for a lawyer and not settled here.
+
+  - id: zoossmann_diskin_2010
+    citation: >-
+      Avshalom Zoossmann-Diskin, "The origin of Eastern European Jews revealed
+      by autosomal, sex chromosomal and mtDNA polymorphisms", Biology Direct
+      2010, 5:57.
+    supplied_by: user
+    supports: []
+    bears_on:
+      - background_model_ashkenazi.yaml
+    note: >-
+      An origins study, not a source of sharing distributions or founder
+      parameters. It does not verify anything this engine computes. It matters
+      because it dissents from the account the background model assumes: it
+      argues that the investigated Jewish populations do not share a common
+      origin and that Eastern European Jews are closest to Italians. The
+      background model should not present a single settled demographic history
+      when the literature does not.
+    licence: Creative Commons Attribution 2.0
+    licence_note: redistributable with attribution.
+
+  - id: levy_coffman_2005
+    citation: >-
+      Ellen Levy-Coffman, "A Mosaic of People: The Jewish Story and a
+      Reassessment of the DNA Evidence", Journal of Genetic Genealogy,
+      Volume 1, Issue 1, Spring 2005, reference 11.006.
+    supplied_by: user
+    supports: []
+    bears_on:
+      - background_model_ashkenazi.yaml
+    note: >-
+      A reassessment of the DNA evidence on Jewish origins. Like the above it
+      verifies none of the engine's figures, and like the above it is a reason
+      to treat the founder narrative as contested rather than settled.
+    licence: Creative Commons Attribution-NonCommercial-ShareAlike 4.0
+    licence_note: >-
+      NonCommercial. This source may not be redistributed in a product sold for
+      money, and ShareAlike would reach any derivative of it. Cite it, do not
+      ship it.
+
+still_needed:
+  - for: background_model_ashkenazi.yaml
+    what: >-
+      The founder bottleneck parameters the engine uses (effective size of
+      roughly 300 to 400, 25 to 30 generations before present) are not
+      supported by any source here. They trace to the Ashkenazi reference
+      panel literature, Carmi et al. 2014 and the later Erfurt medieval
+      genomes work, neither of which has been checked. Until one is, the
+      background floor and the coalescent cross-check stay unverified.
+  - for: haplogroup_frequency_ashkenazi.csv
+    what: >-
+      No named published compilation has been checked. The rows are not a
+      partition and the frequencies are approximate.
