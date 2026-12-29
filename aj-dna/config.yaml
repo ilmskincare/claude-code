@@ -33,6 +33,10 @@ ingest:
   # A match's stated longest segment must agree with the longest segment actually
   # ingested for it. Disagreement beyond this many cM goes to the conflict register:
   # a triangulated overlap is not a pairwise segment, and must not be scored as one.
+  # Whether the supplied segment files list EVERY segment for every match. When
+  # false, segment_count and x_cm are left BLANK rather than derived from a file
+  # that may be partial (spec 3.3).
+  segment_files_are_complete: false
   longest_segment_tolerance_cm: 0.5
 
   fixed_tail_columns:
@@ -94,6 +98,9 @@ cluster:
   min_members_for_triangulation: 3
   # How much of a cluster's window a match-to-match segment must cover before
   # that pair's leg of the triangle counts as confirmed.
+  # A cross-match leg shorter than this is not evidence that two matches share a
+  # window, so it cannot confirm a triangulation.
+  min_cross_match_cm: 15.0
   triangulation_min_overlap_fraction: 0.5
   min_overlap_fraction: 0.5
   # Spec 4.5: co-located segments may lie on different chromosome copies, so a

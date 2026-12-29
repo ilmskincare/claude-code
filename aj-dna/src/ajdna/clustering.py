@@ -29,11 +29,17 @@ class Cluster:
     total_cm: float
     status: ClusterStatus
     caveat: str
+    min_members: int = 3
+    contradicted: bool = False
 
     @property
     def is_triangulation_candidate(self) -> bool:
+        # A group shown to sit on opposite parental copies is not a candidate for
+        # anything; publishing it as one invites it to be scored as a triangulation.
+        if self.contradicted:
+            return False
         # +1 for the subject, who shares every segment in the group.
-        return len(self.members) + 1 >= 3
+        return len(self.members) + 1 >= self.min_members
 
     @property
     def is_triangulated(self) -> bool:
@@ -46,6 +52,23 @@ CO_LOCATION_CAVEAT = (
     "PROVISIONAL until phase is established; it is a candidate triangulation "
     "group, not a confirmed one (spec 4.5)."
 )
+
+
+def _birth_status(config) -> ClusterStatus:
+    """A cluster is born PROVISIONAL, whatever the config says.
+
+    cluster.default_status was read straight into the Cluster, so setting it to
+    TRIANGULATED in config made every group arrive triangulated without a single
+    cross-match leg ever being examined. A status that records evidence cannot be
+    settable as a default.
+    """
+    stated = ClusterStatus(config.str_("cluster.default_status"))
+    if stated is not ClusterStatus.PROVISIONAL:
+        raise ValueError(
+            f"cluster.default_status is {stated.value}; a cluster is born PROVISIONAL "
+            f"and reaches {ClusterStatus.TRIANGULATED.value} only by evidence"
+        )
+    return stated
 
 
 def cluster_by_overlap(matches: Sequence[Match], config, audit: AuditLog) -> list[Cluster]:
@@ -131,7 +154,8 @@ def cluster_by_overlap(matches: Sequence[Match], config, audit: AuditLog) -> lis
                 end_bp=end,
                 members=tuple(sorted(members)),
                 total_cm=total,
-                status=ClusterStatus(config.str_("cluster.default_status")),
+                status=_birth_status(config),
+                min_members=min_members,
                 caveat=CO_LOCATION_CAVEAT,
             )
         )
@@ -215,6 +239,10 @@ def confirm_triangulations(
     with each other are on different copies, and that is a real conflict.
     """
     min_frac = config.float_("cluster.triangulation_min_overlap_fraction")
+    min_leg_cm = config.float_("cluster.min_cross_match_cm")
+    audit.threshold(
+        "cluster.min_cross_match_cm", min_leg_cm, stage="cluster", applied_to="cross_match_legs"
+    )
     audit.threshold(
         "cluster.triangulation_min_overlap_fraction", min_frac,
         stage="cluster", applied_to="cross_match_legs",
@@ -222,6 +250,14 @@ def confirm_triangulations(
 
     by_pair: dict[tuple[frozenset[str], int], list[Segment]] = {}
     for cm in cross_matches:
+        # A leg below the floor is not evidence of anything. Confirming a group on a
+        # 0.1 cM cross-match would make TRIANGULATED a weaker claim than PROVISIONAL.
+        if cm.segment.cm < min_leg_cm:
+            audit.record(
+                "cross_match_leg_below_floor", pair=sorted(cm.pair),
+                chromosome=cm.segment.chromosome, cm=cm.segment.cm, floor=min_leg_cm,
+            )
+            continue
         by_pair.setdefault((cm.pair, cm.segment.chromosome), []).append(cm.segment)
 
     out: list[Cluster] = []
@@ -264,7 +300,17 @@ def confirm_triangulations(
         if confirmed and not contradicted and not unknown:
             out.append(replace(c, status=ClusterStatus.TRIANGULATED, caveat=TRIANGULATED_CAVEAT))
         elif contradicted:
-            out.append(c)
+            # Shown to be a co-location on opposite copies. Force it back to
+            # PROVISIONAL even if it arrived otherwise, and stop it advertising
+            # itself as a triangulation candidate.
+            out.append(replace(
+                c, status=ClusterStatus.PROVISIONAL, contradicted=True,
+                caveat=(
+                    "At least one pair here shares this window with the subject but NOT "
+                    "with each other, so the members are on different parental copies. "
+                    "This is a co-location and not a triangulation."
+                ),
+            ))
         else:
             out.append(replace(c, caveat=PARTIAL_CAVEAT))
     audit.record(

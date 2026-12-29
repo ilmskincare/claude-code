@@ -147,6 +147,7 @@ def _attach_segments(
         if segs is None:
             out.append(match)
             continue
+        complete = config.bool_("ingest.segment_files_are_complete") if config else False
         ordered = tuple(sorted(segs, key=lambda s: (s.chromosome, s.start_bp)))
         x_total = sum(s.cm for s in ordered if s.is_x)
         _check_longest_agrees(match, ordered, config, register, audit)
@@ -154,12 +155,22 @@ def _attach_segments(
             replace(
                 match,
                 segments=ordered,
+                # Spec 3.3: these were DERIVED from whatever segment rows happened to
+                # be in the file. A one-to-one comparison or a partial browser export
+                # lists some chromosomes, not all - so the count became a count of the
+                # file, and x_cm became a fabricated 0.0 whenever the export simply had
+                # no X rows. That 0.0 then passed the X hard filter as though measured.
+                # Derive only when the operator states the segment files are complete.
                 segment_count=(
                     len([s for s in ordered if not s.is_x])
-                    if is_missing(match.segment_count)
+                    if is_missing(match.segment_count) and complete
                     else match.segment_count
                 ),
-                x_cm=(x_total if is_missing(match.x_cm) else match.x_cm),
+                x_cm=(
+                    x_total
+                    if is_missing(match.x_cm) and (complete or x_total > 0.0)
+                    else match.x_cm
+                ),
             )
         )
     for orphan, segs in merged.items():

@@ -574,3 +574,30 @@ def test_an_ordinary_prediction_is_not_a_cross_pair(tmp_path):
     h = load_hypotheses(_yaml_path(tmp_path, "[A1, A2]"))[0]
     assert not h.predictions[0].is_cross_pair
     assert h.predictions[0].observed_total_cm is None
+
+
+def test_a_blank_primary_statistic_cannot_raise_a_hypothesis(reference, config, audit):
+    """A BLANK longest segment used to let the total carry the whole weight, so the
+    same observation with NO primary statistic measured outscored the one with it.
+    An absent measurement must never improve a hypothesis (spec 3.3), and the primary
+    statistic carries 0.7 against the total's 0.3 (spec 4.3)."""
+    backend = TableBackend(reference=reference, audit=audit)
+
+    def tester(longest):
+        return Match(
+            match_id="M0001", kit_id="S", total_cm=57.0, platform=Platform.GEDMATCH_UPLOAD,
+            provenance=None, longest_segment_cm=longest, confidence_band=Band.RELIABLE,
+        )
+
+    blank = score_tester(
+        tester(Missing(Reason.NOT_SUPPLIED)), [path(5, 5)], backend, config, audit,
+        hypothesis_id="H",
+    )
+    measured = score_tester(
+        tester(15.6), [path(5, 5)], backend, config, audit, hypothesis_id="H",
+    )
+    assert float(blank.score) <= float(measured.score), (
+        f"a blank primary statistic scored {float(blank.score):.6f}, above the "
+        f"{float(measured.score):.6f} the same observation earns with it measured"
+    )
+    assert "degraded_weight" in str(blank.note), blank.note

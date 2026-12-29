@@ -353,11 +353,16 @@ def test_a_pair_that_shares_nothing_contradicts_the_triangulation(config, audit,
     legs = [
         CrossMatch("A", "B", Segment(chromosome=14, start_bp=68_000_000, end_bp=87_000_000, cm=24.3)),
         CrossMatch("B", "C", Segment(chromosome=14, start_bp=68_000_000, end_bp=87_000_000, cm=24.3)),
-        # A and C share chr14, but nowhere near this window.
-        CrossMatch("A", "C", Segment(chromosome=14, start_bp=10_000_000, end_bp=12_000_000, cm=8.0)),
+        # A and C share chr14 well above the cross-match floor, but nowhere near
+        # this window - so the leg is real evidence, and it contradicts.
+        CrossMatch("A", "C", Segment(chromosome=14, start_bp=10_000_000, end_bp=30_000_000, cm=22.0)),
     ]
     out = confirm_triangulations([c], legs, config, audit, register)
     assert out[0].status is ClusterStatus.PROVISIONAL
+    assert out[0].contradicted, "a contradicted group must be marked as such"
+    assert not out[0].is_triangulation_candidate, (
+        "a group on opposite parental copies must stop advertising itself as a candidate"
+    )
     assert any("not a triangulation" in e.detail for e in register.conflicts), register.conflicts
 
 
@@ -432,3 +437,48 @@ def test_a_side_is_not_imputed_from_the_presence_of_segments(tmp_path, config, a
     assert all(m.side is Side.UNASSIGNED for m in out.matches), (
         f"no testers means no determination; got {[m.side for m in out.matches]}"
     )
+
+
+def test_a_short_cross_match_leg_cannot_confirm_a_triangulation(config, audit):
+    """A leg below the floor is not evidence. Confirming a group on a 0.1 cM
+    cross-match would make TRIANGULATED a weaker claim than PROVISIONAL."""
+    from ajdna.clustering import Cluster, confirm_triangulations
+    from ajdna.types import ClusterStatus, CrossMatch, Segment
+
+    c = Cluster(
+        cluster_id="C001", chromosome=14, start_bp=69_000_000, end_bp=86_000_000,
+        members=("A", "B", "C"), total_cm=58.0, status=ClusterStatus.PROVISIONAL, caveat="",
+    )
+    tiny = lambda a, b: CrossMatch(
+        a, b, Segment(chromosome=14, start_bp=68_000_000, end_bp=87_000_000, cm=0.1)
+    )
+    out = confirm_triangulations(
+        [c], [tiny("A", "B"), tiny("B", "C"), tiny("A", "C")], config, audit
+    )
+    assert out[0].status is ClusterStatus.PROVISIONAL, "0.1 cM legs must not confirm"
+
+
+def test_a_cluster_cannot_be_born_triangulated_by_configuration(config, audit):
+    """cluster.default_status was read straight into the Cluster, so setting it to
+    TRIANGULATED made every group arrive triangulated without one leg being examined.
+    A status that records evidence must not be settable as a default."""
+    import pytest as _pytest
+
+    from ajdna.clustering import cluster_by_overlap
+    from ajdna.types import Match, Platform, Segment
+
+    class _Cfg:
+        def __init__(self, inner): self._i = inner
+        def __getattr__(self, n): return getattr(self._i, n)
+        def str_(self, key):
+            return "TRIANGULATED" if key == "cluster.default_status" else self._i.str_(key)
+
+    pool = [
+        Match(match_id=m, kit_id="S", total_cm=90.0, platform=Platform.GEDMATCH_UPLOAD,
+              provenance=None,
+              segments=(Segment(chromosome=14, start_bp=69_000_000, end_bp=86_000_000, cm=18.9),))
+        for m in ("A", "B")
+    ]
+    with _pytest.raises(ValueError, match="born PROVISIONAL"):
+        cluster_by_overlap(pool, _Cfg(config), audit)
+

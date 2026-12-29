@@ -429,8 +429,19 @@ def score_tester(
             ),
         )
         comp_longest: float | Missing = pct_longest
-        score = comp_total
-        note = str(pct_longest.detail)
+        # The total used to carry the whole weight here, which made a BLANK primary
+        # statistic RAISE the likelihood: a hypothesis with no longest segment
+        # measured outscored the same hypothesis with one, and flipped EXCLUDED to
+        # CONSISTENT. An absent measurement must never improve a hypothesis.
+        # bands.degraded_weight exists for exactly this and, consumed only in the
+        # cross-tester geometric mean, cancelled out entirely for a single tester.
+        score = comp_total * config.float_("bands.degraded_weight")
+        note = (
+            f"{pct_longest.detail}. The score is scaled by "
+            f"bands.degraded_weight={config.float_('bands.degraded_weight')} so that an "
+            f"absent primary statistic cannot raise this hypothesis above one measured "
+            f"on both (spec 4.3, spec 3.3)."
+        )
     else:
         pct_longest, comp_longest_value, direction_longest, penalty_l = _component(
             longest_dist, float(match.longest_segment_cm), config
