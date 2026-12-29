@@ -91,6 +91,16 @@ SIGNATURES: dict[str, dict[str, Any]] = {
         "platform": Platform.FTDNA,
         "level": "segment",
     },
+    # MyHeritage's chromosome browser uses the same column names as FTDNA's and would
+    # otherwise be detected as FTDNA, silently mislabelling the platform and defeating the
+    # spec 4.3 rule that platform totals are never pooled. The RSID columns are MyHeritage's
+    # alone, so they are required here to break the tie.
+    "myheritage_chromosome_browser": {
+        "required": {"chromosome", "centimorgans", "startrsid"},
+        "any": {"endrsid", "startlocation", "endlocation", "snps"},
+        "platform": Platform.MYHERITAGE,
+        "level": "segment",
+    },
     "ftdna_advanced_matching": {
         "required": {"gd12"},
         "any": {"gd25", "gd37", "gd67", "gd111"},
@@ -408,6 +418,9 @@ def _segment_parser(fmt: str, platform: Platform) -> Callable[[Path, str, Any], 
 
 parse_gedmatch_one_to_one = _segment_parser("gedmatch_one_to_one", Platform.GEDMATCH_UPLOAD)
 parse_ftdna_chromosome_browser = _segment_parser("ftdna_chromosome_browser", Platform.FTDNA)
+parse_myheritage_chromosome_browser = _segment_parser(
+    "myheritage_chromosome_browser", Platform.MYHERITAGE
+)
 
 
 # --------------------------------------------------------------------------
@@ -586,6 +599,7 @@ MATCH_PARSERS: dict[str, Callable[[Path, str, Any], ParseResult]] = {
 SEGMENT_PARSERS: dict[str, Callable[[Path, str, Any], dict[str, list[Segment]]]] = {
     "gedmatch_one_to_one": parse_gedmatch_one_to_one,
     "ftdna_chromosome_browser": parse_ftdna_chromosome_browser,
+    "myheritage_chromosome_browser": parse_myheritage_chromosome_browser,
 }
 
 #: Files that describe the subject rather than a relationship. They produce no

@@ -112,7 +112,9 @@ def ingest_directory(
         else:  # pragma: no cover - SIGNATURES and parsers are kept in step
             raise UnknownFormat(f"{fmt} has a signature but no parser")
 
-    dataset.matches = list(_attach_segments(dataset.matches, segment_maps, audit))
+    dataset.matches = list(
+        _attach_segments(dataset.matches, segment_maps, audit, config, register)
+    )
     dataset.meta["ingest"] = {
         "files_seen": len(files),
         "files_recognised": recognised,
@@ -132,6 +134,8 @@ def _attach_segments(
     matches: Iterable[Match],
     segment_maps: Sequence[dict[str, list[Segment]]],
     audit: AuditLog,
+    config=None,
+    register: ConflictRegister | None = None,
 ) -> list[Match]:
     merged: dict[str, list[Segment]] = {}
     for mapping in segment_maps:
@@ -145,6 +149,7 @@ def _attach_segments(
             continue
         ordered = tuple(sorted(segs, key=lambda s: (s.chromosome, s.start_bp)))
         x_total = sum(s.cm for s in ordered if s.is_x)
+        _check_longest_agrees(match, ordered, config, register, audit)
         out.append(
             replace(
                 match,
@@ -162,9 +167,53 @@ def _attach_segments(
             "ingest_orphan_segments",
             match_id=orphan,
             segments=len(segs),
-            note="segment rows with no match-level record; retained for clustering only",
+            note="segment rows with no match-level record; DISCARDED, not carried forward",
         )
+        if register is not None:
+            register.add(
+                Category.FILE_PAIRING,
+                orphan,
+                f"{len(segs)} segment row(s) name a match with no match-level record; "
+                "they were discarded. Supply the match-level row or correct the id.",
+                stage="ingest",
+            )
     return out
+
+
+def _check_longest_agrees(
+    match: Match,
+    ordered: Sequence[Segment],
+    config,
+    register: ConflictRegister | None,
+    audit: AuditLog,
+) -> None:
+    """Spec 4.3: longest_segment_cm is the primary statistic, so a stated value that
+    disagrees with the segments actually ingested is a contradiction, not a rounding
+    difference. The usual cause is a multi-way triangulated overlap recorded as though
+    it were a pairwise segment: an intersection shrinks with every person added to it."""
+    stated = match.longest_segment_cm
+    autosomal = [s for s in ordered if not s.is_x]
+    if is_missing(stated) or not autosomal:
+        return
+    observed = max(s.cm for s in autosomal)
+    tolerance = (
+        config.float_("ingest.longest_segment_tolerance_cm") if config is not None else 0.5
+    )
+    if abs(float(stated) - observed) <= tolerance:
+        return
+    detail = (
+        f"stated longest segment {float(stated):.1f} cM but the longest segment ingested "
+        f"is {observed:.1f} cM. The smaller figure is usually a triangulated overlap "
+        f"across several people, which is an intersection and not this pair's segment."
+    )
+    audit.record(
+        "longest_segment_disagreement",
+        match_id=match.match_id,
+        stated=float(stated),
+        observed=observed,
+    )
+    if register is not None:
+        register.add(Category.SEGMENT_DISAGREEMENT, match.match_id, detail, stage="ingest")
 
 
 def assert_self_match(

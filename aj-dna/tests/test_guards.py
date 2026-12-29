@@ -195,3 +195,64 @@ def test_a_blank_configuration_value_becomes_missing(config):
     assert is_missing(value)
     assert value != ""
 
+
+
+def test_a_triangulated_overlap_is_not_a_pairwise_segment(tmp_path, config, audit, register):
+    """Spec 4.3. A triangulated overlap is an intersection across several people and
+    shrinks with every person added to it. Recording one as a match's longest segment
+    understates the pair's sharing and biases every score that follows, so a stated
+    longest that disagrees with the segments ingested must reach the conflict register."""
+    from ajdna.conflicts import Category
+    from ajdna.ingest import _attach_segments
+    from ajdna.types import Match, Platform, Segment
+
+    segment = Segment(chromosome=15, start_bp=20_000_000, end_bp=64_000_000, cm=79.4)
+    match = Match(
+        match_id="M1",
+        kit_id="SUBJECT",
+        total_cm=95.7,
+        platform=Platform.MYHERITAGE,
+        provenance=None,
+        longest_segment_cm=59.7,      # a triangulated overlap, not this pair's block
+    )
+
+    out = _attach_segments([match], [{"M1": [segment]}], audit, config, register)
+
+    assert out[0].segments[0].cm == 79.4
+    raised = [c for c in register.conflicts if c.category == Category.SEGMENT_DISAGREEMENT]
+    assert len(raised) == 1, "a 59.7 cM overlap against a 79.4 cM segment must be flagged"
+    assert raised[0].subject == "M1"
+    assert "79.4" in raised[0].detail and "59.7" in raised[0].detail
+
+
+def test_agreeing_longest_raises_no_conflict(tmp_path, config, audit, register):
+    """The guard must not fire on ordinary rounding."""
+    from ajdna.conflicts import Category
+    from ajdna.ingest import _attach_segments
+    from ajdna.types import Match, Platform, Segment
+
+    segment = Segment(chromosome=15, start_bp=20_000_000, end_bp=64_000_000, cm=79.4)
+    match = Match(
+        match_id="M2",
+        kit_id="SUBJECT",
+        total_cm=95.7,
+        platform=Platform.MYHERITAGE,
+        provenance=None,
+        longest_segment_cm=79.2,      # within ingest.longest_segment_tolerance_cm
+    )
+    _attach_segments([match], [{"M2": [segment]}], audit, config, register)
+    assert not [c for c in register.conflicts if c.category == Category.SEGMENT_DISAGREEMENT]
+
+
+def test_a_segment_for_an_unknown_match_is_not_silently_dropped(config, audit, register):
+    """Orphan segment rows were discarded while the audit note claimed they were
+    retained. Discarding input without a conflict is exactly the silent failure the
+    register exists to prevent."""
+    from ajdna.ingest import _attach_segments
+    from ajdna.types import Segment
+
+    orphan = Segment(chromosome=15, start_bp=27_770_713, end_bp=49_714_400, cm=31.1)
+    _attach_segments([], [{"NOBODY": [orphan]}], audit, config, register)
+    assert [c for c in register.conflicts if c.subject == "NOBODY"], (
+        "a segment naming a match with no match-level record must reach the register"
+    )

@@ -30,6 +30,11 @@ ingest:
   self_match_max_cm: 3700.0
   # Trailing column counts for right-to-left parsing of fixed-tail CSVs whose
   # name fields may contain commas (spec 4.1, parser requirement).
+  # A match's stated longest segment must agree with the longest segment actually
+  # ingested for it. Disagreement beyond this many cM goes to the conflict register:
+  # a triangulated overlap is not a pairwise segment, and must not be scored as one.
+  longest_segment_tolerance_cm: 0.5
+
   fixed_tail_columns:
     gedmatch_one_to_many: 7
     ancestry_match_export: 6

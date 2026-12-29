@@ -27,6 +27,7 @@ EXPECTED_FORMATS = {
     "myheritage_export.csv": "myheritage_export",
     "ftdna_family_finder.csv": "ftdna_family_finder",
     "ftdna_chromosome_browser.csv": "ftdna_chromosome_browser",
+    "myheritage_chromosome_browser.csv": "myheritage_chromosome_browser",
     "ftdna_advanced_matching.csv": "ftdna_advanced_matching",
     "bigy_match_list.csv": "bigy_match_list",
     "bigy_match_list_ftdna.csv": "bigy_match_list_ftdna",
