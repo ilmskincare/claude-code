@@ -601,3 +601,26 @@ def test_a_blank_primary_statistic_cannot_raise_a_hypothesis(reference, config, 
         f"{float(measured.score):.6f} the same observation earns with it measured"
     )
     assert "degraded_weight" in str(blank.note), blank.note
+
+
+def test_the_endogamy_baseline_is_fitted_from_the_survey_not_the_coalescent_floor(reference, config):
+    """The coalescent floor is a sanity bound and reads about 1.4 cM at an 8 cM
+    threshold - orders of magnitude under what two Ashkenazim actually share. The
+    baseline used where pedigree sharing is modelled alone is fitted from the survey
+    itself: published mean minus coefficient * genome_cm, which is flat across the
+    table because an additive background does not depend on the pedigree path."""
+    g = config.float_("genome.total_cm")
+    fitted = reference.relationships.endogamy_baseline(
+        g, config.float_("scoring.endogamy_residual_max_coefficient")
+    )
+    floor = reference.background.floor(config.float_("genedrop.min_segment_cm")).coalescent_cm
+    assert 30.0 < fitted < 90.0, f"fitted baseline {fitted} is outside the plausible range"
+    assert fitted > floor * 10, (
+        f"the fitted baseline {fitted:.1f} must not collapse to the coalescent floor {floor:.1f}"
+    )
+    # and it must be flat: the residual at 3C and at 5C should agree within a factor of 2
+    r3 = reference.relationships.get("3C")
+    r5 = reference.relationships.get("5C")
+    d3 = r3.total.mean - r3.coefficient * g
+    d5 = r5.total.mean - r5.coefficient * g
+    assert 0.5 < d3 / d5 < 2.0, f"background is not flat: 3C {d3:.1f} vs 5C {d5:.1f}"

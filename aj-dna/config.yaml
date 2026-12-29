@@ -120,6 +120,13 @@ scoring:
   penalty_predicted_below_observed: 1.0
   verdict_consistent_min_likelihood: 0.20
   verdict_excluded_max_likelihood: 0.02
+  # A component below this is not averaged with the other statistic: one
+  # observation the path model cannot produce is not offset by one it can.
+  component_veto: 0.02
+  # Relationship rows at or below this coefficient are used to fit the endogamy
+  # baseline. 2**(1-8) is third cousin: closer rows are dominated by pedigree
+  # sharing, so their residual is mostly noise in the published mean.
+  endogamy_residual_max_coefficient: 0.0078125
   random_seed: 20261222
 
 genedrop:

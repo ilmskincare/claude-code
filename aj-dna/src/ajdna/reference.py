@@ -230,6 +230,41 @@ class RelationshipTable:
     def verification_note(self) -> str | Missing:
         return verification_note(self.source)
 
+    def endogamy_baseline(self, genome_cm: float, max_coefficient: float) -> float:
+        """Background sharing between two Ashkenazim, fitted from this table.
+
+        The coalescent floor is a sanity bound and reads 1.4 cM at an 8 cM
+        threshold, orders of magnitude under what Ashkenazi pairs actually share.
+        This instead measures the background the survey itself contains: for every
+        relationship, the published mean minus the pedigree-only expectation
+        ``coefficient * genome_cm``. That residual is flat across the table -
+        72, 60, 60, 57, 60, 40, 44 cM from first to fifth cousin - which is what an
+        additive background independent of the pedigree path must look like.
+
+        Rows at or below ``max_coefficient`` are used: close relationships are
+        dominated by pedigree sharing, so their residual is mostly noise in the
+        published mean, while distant ones are almost all background.
+
+        Needed only where pedigree sharing is modelled on its own, as the gene drop
+        does. It must NOT be added to a table lookup, whose figures already contain
+        it (docs/deviations.md section 2).
+        """
+        num = den = 0.0
+        used: list[str] = []
+        for name, row in self.rows.items():
+            if is_missing(row.coefficient) or row.coefficient > max_coefficient:
+                continue
+            residual = row.total.mean - row.coefficient * genome_cm
+            num += residual * row.n
+            den += row.n
+            used.append(name)
+        if den == 0.0:
+            raise ValueError(
+                f"no relationship row at or below coefficient {max_coefficient} "
+                f"from which to fit the endogamy baseline"
+            )
+        return num / den
+
     def get(self, relationship: str) -> RelationshipRow:
         try:
             return self.rows[relationship]

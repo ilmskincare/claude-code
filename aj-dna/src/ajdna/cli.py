@@ -320,6 +320,27 @@ def cmd_score(args) -> int:
     return 0
 
 
+def _genedrop_baseline(config) -> float:
+    """Expected Ashkenazi background at the gene-drop's own segment threshold.
+
+    The gene drop simulates pedigree paths only, so its totals are what the stated
+    relationship contributes and nothing else. Two Ashkenazim who are not related
+    through that path still share real IBD, so an observed total must be compared
+    against pedigree sharing PLUS background. Printing a caveat and leaving a human
+    to add the figure by hand is how a wrong constant gets used; the engine adds it.
+
+    The floor is evaluated at the threshold the simulation itself counts segments
+    above, so the two quantities are on the same footing.
+    """
+    from .reference import ReferenceSet
+
+    ref = ReferenceSet.load(config)
+    return ref.relationships.endogamy_baseline(
+        config.float_("genome.total_cm"),
+        config.float_("scoring.endogamy_residual_max_coefficient"),
+    )
+
+
 def cmd_pedigree(args) -> int:
     """Enumerate the paths between pairs in a stated pedigree; optionally simulate them.
 
@@ -362,6 +383,10 @@ def cmd_pedigree(args) -> int:
         "coefficient_exact", "paths_account_for_all_sharing", "inbred_common_ancestors",
         "expected_cm_pedigree_only", "backend", "sim_mean_total_cm", "sim_sd_total_cm",
         "sim_p05_total_cm", "sim_p95_total_cm", "sim_mean_longest_cm", "sim_share_zero",
+        # The gene drop models pedigree sharing alone, so the comparable figure for an
+        # observed total is pedigree PLUS the Ashkenazi background fitted from the survey.
+        "endogamy_baseline_cm", "sim_mean_total_with_background_cm",
+        "sim_p05_total_with_background_cm", "sim_p95_total_with_background_cm",
         "observed_total_cm", "observed_percentile",
     ]
     with out_path.open("w", newline="", encoding="utf-8") as fh:
@@ -396,11 +421,23 @@ def cmd_pedigree(args) -> int:
                     sim_sd_total_cm=f"{dist.sd_total:.1f}",
                     sim_p05_total_cm=f"{dist.quantile_total(0.05):.1f}",
                     sim_p95_total_cm=f"{dist.quantile_total(0.95):.1f}",
+                    endogamy_baseline_cm=f"{_genedrop_baseline(config):.1f}",
+                    sim_mean_total_with_background_cm=(
+                        f"{dist.mean_total + _genedrop_baseline(config):.1f}"
+                    ),
+                    sim_p05_total_with_background_cm=(
+                        f"{dist.quantile_total(0.05) + _genedrop_baseline(config):.1f}"
+                    ),
+                    sim_p95_total_with_background_cm=(
+                        f"{dist.quantile_total(0.95) + _genedrop_baseline(config):.1f}"
+                    ),
                     sim_mean_longest_cm=f"{dist.mean_longest:.1f}",
                     sim_share_zero=f"{dist.share_zero:.4f}",
                 )
                 line += (
-                    f"; simulated {dist.mean_total:.0f} cM "
+                    f"; simulated {dist.mean_total:.0f} cM pedigree"
+                    f" + {_genedrop_baseline(config):.0f} background"
+                    f" = {dist.mean_total + _genedrop_baseline(config):.0f} cM "
                     f"(5%-95%: {dist.quantile_total(0.05):.0f}-{dist.quantile_total(0.95):.0f})"
                 )
                 if obs is not None:

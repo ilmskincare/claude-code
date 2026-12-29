@@ -454,6 +454,22 @@ def score_tester(
                 (w_total * math.log(comp_total) + w_longest * math.log(comp_longest_value))
                 / (w_total + w_longest)
             )
+            # A geometric mean lets a typical value on one statistic rescue an
+            # impossible value on the other. 600 cM against a fourth-cousin mean of
+            # 52.76 scored 0.0109 on the total, was paired with 0.90 on a perfectly
+            # ordinary longest segment, and came out 0.2444 CONSISTENT. A statistic
+            # that says the hypothesis is impossible cannot be outvoted: below the
+            # veto the worse component stands alone.
+            veto = config.float_("scoring.component_veto")
+            worst = min(comp_total, comp_longest_value)
+            if worst < veto:
+                score = worst
+                note = (
+                    f"component {worst:.4g} is below scoring.component_veto={veto}, so it "
+                    f"stands alone rather than being averaged with the other statistic: "
+                    f"one observation the path model cannot produce is not offset by "
+                    f"another it can."
+                )
         note = f"longest direction {direction_longest}, penalty exponent {penalty_l:g}"
 
     audit.model(
