@@ -256,3 +256,16 @@ def test_a_segment_for_an_unknown_match_is_not_silently_dropped(config, audit, r
     assert [c for c in register.conflicts if c.subject == "NOBODY"], (
         "a segment naming a match with no match-level record must reach the register"
     )
+
+
+def test_a_cluster_does_not_publish_a_column_that_reads_as_a_segment_length():
+    """A cluster's cM figure is the SUM of its members' pairwise segments, not the
+    length of the block they share. Published as 'total_cm' it reads like a segment
+    length, and scoring it as one is the error this register exists to catch."""
+    from ajdna.report import CLUSTER_COLUMNS
+
+    assert "total_cm" not in CLUSTER_COLUMNS, (
+        "'total_cm' on a cluster invites the sum to be scored as a shared block"
+    )
+    assert "sum_of_member_cm" in CLUSTER_COLUMNS
+    assert "overlap_bp" in CLUSTER_COLUMNS, "the real shared block length must be published"

@@ -90,8 +90,8 @@ def write_background(out_dir: Path, background: Sequence[Match], floor: Backgrou
 
 
 CLUSTER_COLUMNS = (
-    "cluster_id", "chromosome", "start_bp", "end_bp", "members", "member_count",
-    "total_cm", "status", "triangulation_candidate", "caveat",
+    "cluster_id", "chromosome", "start_bp", "end_bp", "overlap_bp", "members",
+    "member_count", "sum_of_member_cm", "status", "triangulation_candidate", "caveat",
 )
 
 
@@ -104,7 +104,10 @@ def write_clusters(out_dir: Path, clusters: Sequence[Cluster]) -> Path:
             "end_bp": c.end_bp,
             "members": ";".join(c.members),
             "member_count": len(c.members),
-            "total_cm": f"{c.total_cm:.2f}",
+            # The SUM of the members' pairwise cM, not the length of the shared block.
+            # Named so it cannot be mistaken for a segment length and scored as one.
+            "sum_of_member_cm": f"{c.total_cm:.2f}",
+            "overlap_bp": c.end_bp - c.start_bp,
             "status": c.status.value,
             "triangulation_candidate": "true" if c.is_triangulation_candidate else "false",
             "caveat": c.caveat,
