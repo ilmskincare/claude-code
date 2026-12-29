@@ -84,6 +84,19 @@ def cluster_by_overlap(matches: Sequence[Match], config, audit: AuditLog) -> lis
                 total += other.cm
                 group.append(j)
         if len(members) >= min_members:
+            # The scan above only looks forward from the seed, so a segment that sorts
+            # earlier can never be offered to a group seeded later - even one that spans
+            # the whole window. A segment CONTAINING the window shares the entire region
+            # with every member, which is the strongest overlap there is, so excluding it
+            # from its own triangulation group is wrong. Admit it here. Containment cannot
+            # narrow the window, so no member already admitted is invalidated by this.
+            for k, (other_id, other) in enumerate(entries):
+                if k in used or k in group or other.chromosome != seg.chromosome:
+                    continue
+                if other.start_bp <= start and other.end_bp >= end:
+                    members.add(other_id)
+                    total += other.cm
+                    group.append(k)
             used.update(group)
             index += 1
             clusters.append(

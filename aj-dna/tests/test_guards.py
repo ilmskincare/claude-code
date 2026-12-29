@@ -269,3 +269,34 @@ def test_a_cluster_does_not_publish_a_column_that_reads_as_a_segment_length():
     )
     assert "sum_of_member_cm" in CLUSTER_COLUMNS
     assert "overlap_bp" in CLUSTER_COLUMNS, "the real shared block length must be published"
+
+
+def test_a_segment_spanning_the_window_is_in_its_own_cluster(config, audit):
+    """The overlap scan runs forward from the seed only, so a segment that sorts earlier
+    can never join a group seeded later. A segment that CONTAINS the whole window shares
+    the entire region with every member; leaving it out of its own triangulation group
+    misreports who shares that region."""
+    from ajdna.clustering import cluster_by_overlap
+    from ajdna.types import Match, Platform, Segment
+
+    def match(mid, start, end, cm):
+        return Match(
+            match_id=mid, kit_id="SUBJECT", total_cm=cm, platform=Platform.MYHERITAGE,
+            provenance=None, segments=(Segment(chromosome=15, start_bp=start, end_bp=end, cm=cm),),
+        )
+
+    # SPAN contains the window the other three settle on, but sorts first on start_bp
+    # and is pulled into a doomed 2-member group by SHORT before the real group forms.
+    matches = [
+        match("SPAN",  20_000_000, 64_000_000, 79.4),
+        match("SHORT", 20_000_000, 29_500_000, 33.9),
+        match("A",     27_700_000, 49_700_000, 31.1),
+        match("B",     33_800_000, 61_700_000, 33.5),
+        match("C",     39_000_000, 62_900_000, 26.0),
+    ]
+    clusters = cluster_by_overlap(matches, config, audit)
+    assert clusters, "three mutually overlapping segments must form a group"
+    assert "SPAN" in clusters[0].members, (
+        f"a segment containing the window must be in the cluster; got {clusters[0].members}"
+    )
+    assert "SHORT" not in clusters[0].members, "a disjoint segment must stay out"
