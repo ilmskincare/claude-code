@@ -189,6 +189,30 @@ def phase(
                         "applied, and no platform parent-side was supplied"
                     ),
                 )
+        elif not union:
+            # Nothing was reconstructed to subtract: no relatives were supplied, or
+            # the ones that were carry no segments. _covered_fraction is then 0 for
+            # every segment, 0 is below min_overlap_fraction, and the match would
+            # fall through and be declared the OTHER side - a side asserted from no
+            # evidence at all. Carrying segment data says nothing about which parent
+            # a match comes through (spec 3.3: absence is not a measurement).
+            if reported is not None:
+                side = reported
+                audit.record(
+                    "phasing_assignment", match_id=match.match_id, side=side.value,
+                    source="platform",
+                    note="nothing to subtract against; side taken from the platform",
+                )
+            else:
+                side = Side.UNASSIGNED
+                audit.record(
+                    "phasing_unassigned", match_id=match.match_id,
+                    reason=(
+                        "no parental contribution was reconstructed, so coordinate "
+                        "subtraction establishes nothing; a side is NOT imputed from "
+                        "the mere presence of segment data"
+                    ),
+                )
         else:
             autosomal = [s for s in match.segments if not s.is_x]
             if not autosomal:

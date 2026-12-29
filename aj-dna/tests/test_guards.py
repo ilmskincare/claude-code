@@ -406,3 +406,29 @@ def test_the_subject_counts_as_a_member_of_its_own_group(config, audit):
     assert clusters, "subject + two matches on one window is a three-way group"
     assert set(clusters[0].members) == {"A", "B"}
     assert clusters[0].is_triangulation_candidate
+
+
+def test_a_side_is_not_imputed_from_the_presence_of_segments(tmp_path, config, audit, register):
+    """With no relatives supplied there is nothing to subtract, so the covered fraction
+    is 0 for every segment, 0 is below the threshold, and the match would be declared
+    the OTHER side - a side asserted from no evidence. Carrying segment data says
+    nothing about which parent a match comes through (spec 3.3)."""
+    from ajdna.phasing import phase
+    from ajdna.store import Dataset
+    from ajdna.types import Match, Platform, Segment, Side
+
+    def match(mid):
+        return Match(
+            match_id=mid, kit_id="SUBJECT", total_cm=90.0, platform=Platform.GEDMATCH_UPLOAD,
+            provenance=None,
+            segments=(Segment(chromosome=14, start_bp=69_000_000, end_bp=86_000_000, cm=18.9),),
+        )
+
+    ds = Dataset(matches=[match("A"), match("B")])
+    out = phase(
+        ds, config, audit, register,
+        known_side=Side.MATERNAL, relative_ids=[], work_dir=tmp_path,
+    )
+    assert all(m.side is Side.UNASSIGNED for m in out.matches), (
+        f"no testers means no determination; got {[m.side for m in out.matches]}"
+    )
