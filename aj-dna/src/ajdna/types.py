@@ -43,6 +43,11 @@ class Verdict(str, Enum):
 
 class ClusterStatus(str, Enum):
     PROVISIONAL = "PROVISIONAL"
+    # Every pair in the group has been shown to share the group's window with
+    # EACH OTHER, not merely with the subject. That is the difference between a
+    # co-location and a triangulation, and it is a stronger claim than
+    # PROVISIONAL without being the claim CONFIRMED makes (spec 4.5).
+    TRIANGULATED = "TRIANGULATED"
     CONFIRMED = "CONFIRMED"
 
 
@@ -106,6 +111,30 @@ class Segment:
         if not self.overlaps(other):
             return 0
         return min(self.end_bp, other.end_bp) - max(self.start_bp, other.start_bp)
+
+
+@dataclass(frozen=True)
+class CrossMatch:
+    """A segment shared by TWO MATCHES, neither of them the subject.
+
+    Match.segments holds only subject-to-match segments, so on its own the
+    engine can find groups whose members all overlap the SUBJECT in one window
+    and call them candidates - but it can never confirm one. A triangulation
+    needs three legs: subject-A, subject-B and A-B. This is the third leg.
+
+    Without it a group of people who each match the subject on the same stretch
+    is indistinguishable from a group who match the subject there on DIFFERENT
+    parental copies, which is not a triangulation at all.
+    """
+
+    match_a: str
+    match_b: str
+    segment: Segment
+
+    @property
+    def pair(self) -> frozenset[str]:
+        """Unordered, so A-B and B-A are the same leg."""
+        return frozenset({self.match_a, self.match_b})
 
 
 @dataclass(frozen=True)

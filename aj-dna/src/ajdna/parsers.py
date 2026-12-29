@@ -702,3 +702,44 @@ def parse_ftdna_ystr_panel(
         except ValueError:
             markers[name] = Missing(Reason.UNPARSEABLE, f"unreadable repeat value {value!r}")
     return markers, provenance
+
+
+def load_cross_matches(path) -> list["CrossMatch"]:
+    """Read match-to-match segments: the third leg of every triangle.
+
+    Columns: Match A, Match B, Chromosome, Start, End, cM. Neither party is the
+    subject. Without these the engine can group matches that co-locate on the
+    subject's own segments, but it cannot tell a triangulation from two people
+    sitting on opposite parental copies.
+    """
+    from pathlib import Path
+
+    from .types import CrossMatch, Segment
+
+    path = Path(path)
+    out: list[CrossMatch] = []
+    for index, row in enumerate(_normalised_rows(path)):
+        a = _col(row, "matcha", "a", "kit1", "person1")
+        b = _col(row, "matchb", "b", "kit2", "person2")
+        chrom = _col(row, "chromosome", "chr")
+        start = _col(row, "start", "b37start", "startlocation")
+        end = _col(row, "end", "b37end", "endlocation")
+        cm = _col(row, "cm", "centimorgans")
+        if not all((a, b, chrom, start, end, cm)):
+            raise FormatError(
+                f"{path.name} row {index + 2}: a cross-match needs two match ids, "
+                f"chromosome, start, end and cM"
+            )
+        out.append(
+            CrossMatch(
+                match_a=str(a),
+                match_b=str(b),
+                segment=Segment(
+                    chromosome=23 if str(chrom).strip().upper() == "X" else int(chrom),
+                    start_bp=int(float(start)),
+                    end_bp=int(float(end)),
+                    cm=float(cm),
+                ),
+            )
+        )
+    return out

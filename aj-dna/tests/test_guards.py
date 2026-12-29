@@ -300,3 +300,109 @@ def test_a_segment_spanning_the_window_is_in_its_own_cluster(config, audit):
         f"a segment containing the window must be in the cluster; got {clusters[0].members}"
     )
     assert "SHORT" not in clusters[0].members, "a disjoint segment must stay out"
+
+
+def test_a_group_is_not_triangulated_without_the_third_leg(config, audit):
+    """Members of a cluster each share the window with the SUBJECT. That alone does not
+    make a triangulation: they could sit on opposite parental copies. Without the
+    match-to-match segments the group must stay PROVISIONAL."""
+    from ajdna.clustering import Cluster, confirm_triangulations
+    from ajdna.types import ClusterStatus
+
+    c = Cluster(
+        cluster_id="C001", chromosome=14, start_bp=69_000_000, end_bp=86_000_000,
+        members=("A", "B", "C"), total_cm=58.0,
+        status=ClusterStatus.PROVISIONAL, caveat="",
+    )
+    out = confirm_triangulations([c], [], config, audit)
+    assert out[0].status is ClusterStatus.PROVISIONAL
+    assert not out[0].is_triangulated
+
+
+def test_every_leg_present_triangulates_the_group(config, audit):
+    """With a segment between each pair covering the window, the group is triangulated."""
+    from ajdna.clustering import Cluster, confirm_triangulations
+    from ajdna.types import ClusterStatus, CrossMatch, Segment
+
+    c = Cluster(
+        cluster_id="C001", chromosome=14, start_bp=69_000_000, end_bp=86_000_000,
+        members=("A", "B", "C"), total_cm=58.0,
+        status=ClusterStatus.PROVISIONAL, caveat="",
+    )
+    leg = lambda a, b: CrossMatch(
+        a, b, Segment(chromosome=14, start_bp=68_000_000, end_bp=87_000_000, cm=24.3)
+    )
+    out = confirm_triangulations(
+        [c], [leg("A", "B"), leg("B", "C"), leg("A", "C")], config, audit
+    )
+    assert out[0].status is ClusterStatus.TRIANGULATED, out[0].caveat
+    assert out[0].is_triangulated
+
+
+def test_a_pair_that_shares_nothing_contradicts_the_triangulation(config, audit, register):
+    """Two people who share the window with the subject but NOT with each other are on
+    different parental copies. That is a conflict, not a triangulation."""
+    from ajdna.clustering import Cluster, confirm_triangulations
+    from ajdna.types import ClusterStatus, CrossMatch, Segment
+
+    c = Cluster(
+        cluster_id="C001", chromosome=14, start_bp=69_000_000, end_bp=86_000_000,
+        members=("A", "B", "C"), total_cm=58.0,
+        status=ClusterStatus.PROVISIONAL, caveat="",
+    )
+    legs = [
+        CrossMatch("A", "B", Segment(chromosome=14, start_bp=68_000_000, end_bp=87_000_000, cm=24.3)),
+        CrossMatch("B", "C", Segment(chromosome=14, start_bp=68_000_000, end_bp=87_000_000, cm=24.3)),
+        # A and C share chr14, but nowhere near this window.
+        CrossMatch("A", "C", Segment(chromosome=14, start_bp=10_000_000, end_bp=12_000_000, cm=8.0)),
+    ]
+    out = confirm_triangulations([c], legs, config, audit, register)
+    assert out[0].status is ClusterStatus.PROVISIONAL
+    assert any("not a triangulation" in e.detail for e in register.conflicts), register.conflicts
+
+
+def test_absent_cross_match_data_is_not_read_as_a_contradiction(config, audit, register):
+    """Spec 3.3: absence of a record is not a measurement. A pair with no supplied
+    segment leaves the group PROVISIONAL and raises NO conflict - unless the caller
+    states the data is exhaustive, in which case the silence IS informative."""
+    from ajdna.clustering import Cluster, confirm_triangulations
+    from ajdna.types import ClusterStatus, CrossMatch, Segment
+
+    c = Cluster(
+        cluster_id="C001", chromosome=14, start_bp=69_000_000, end_bp=86_000_000,
+        members=("A", "B", "C"), total_cm=58.0,
+        status=ClusterStatus.PROVISIONAL, caveat="",
+    )
+    partial = [CrossMatch("A", "B", Segment(chromosome=14, start_bp=68_000_000, end_bp=87_000_000, cm=24.3))]
+
+    out = confirm_triangulations([c], partial, config, audit, register)
+    assert out[0].status is ClusterStatus.PROVISIONAL
+    assert not register.conflicts, "a missing record must not raise a conflict by default"
+
+    out = confirm_triangulations([c], partial, config, audit, register, exhaustive=True)
+    assert out[0].status is ClusterStatus.PROVISIONAL
+    assert register.conflicts, "when the data is complete, silence IS a contradiction"
+
+
+def test_the_subject_counts_as_a_member_of_its_own_group(config, audit):
+    """Every segment in a group is a segment the SUBJECT shares, so the subject is a
+    member of it. Counting only the match ids made a threshold of 3 demand a four-way
+    overlap, and the commonest triangulation of all - subject plus two matches - was
+    never formed."""
+    from ajdna.clustering import cluster_by_overlap
+    from ajdna.types import Match, Platform, Segment
+
+    def match(mid, start, end, cm):
+        return Match(
+            match_id=mid, kit_id="SUBJECT", total_cm=cm, platform=Platform.GEDMATCH_UPLOAD,
+            provenance=None, segments=(Segment(chromosome=14, start_bp=start, end_bp=end, cm=cm),),
+        )
+
+    # Two matches sharing one window with the subject: three people, a real triangle.
+    clusters = cluster_by_overlap(
+        [match("A", 69_171_613, 86_114_052, 18.9), match("B", 69_360_631, 85_918_380, 18.5)],
+        config, audit,
+    )
+    assert clusters, "subject + two matches on one window is a three-way group"
+    assert set(clusters[0].members) == {"A", "B"}
+    assert clusters[0].is_triangulation_candidate

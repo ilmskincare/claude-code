@@ -204,12 +204,31 @@ def test_three_overlapping_matches_form_a_provisional_group(config, audit):
     assert "different chromosome copies" in group.caveat
 
 
-def test_two_overlapping_matches_are_not_a_triangulation_group(config, audit):
+def test_two_overlapping_matches_are_a_candidate_but_not_a_triangulation(config, audit):
+    """Subject + two matches on one window is a three-person group, so it DOES form -
+    the subject shares every segment in it. What it is not, without the segment the two
+    matches share with EACH OTHER, is a triangulation: they could sit on opposite
+    parental copies. It forms as a candidate and stays PROVISIONAL.
+
+    This replaces an earlier test that asserted no group formed at all. That rule used
+    a membership count of three MATCHES as a crude stand-in for rigour, which silently
+    discarded the commonest real triangulation there is. The rigour now comes from
+    confirm_triangulations requiring the third leg, which is the actual evidence."""
+    from ajdna.clustering import confirm_triangulations
+    from ajdna.types import ClusterStatus
+
     pool = [
         mk("A", 200.0, segments=[Segment(5, 120_000_000, 140_000_000, 22.6)]),
         mk("B", 200.0, segments=[Segment(5, 122_000_000, 143_000_000, 21.4)]),
     ]
-    assert cluster_by_overlap(pool, config, audit) == []
+    clusters = cluster_by_overlap(pool, config, audit)
+    assert len(clusters) == 1
+    assert set(clusters[0].members) == {"A", "B"}
+    assert clusters[0].status is ClusterStatus.PROVISIONAL
+
+    # and with no cross-match segment supplied it must NOT be upgraded
+    out = confirm_triangulations(clusters, [], config, audit)
+    assert out[0].status is ClusterStatus.PROVISIONAL
 
 
 def test_segments_below_the_overlap_threshold_do_not_cluster(config, audit):

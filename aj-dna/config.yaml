@@ -92,6 +92,9 @@ bands:
 cluster:
   min_overlap_cm: 15.0
   min_members_for_triangulation: 3
+  # How much of a cluster's window a match-to-match segment must cover before
+  # that pair's leg of the triangle counts as confirmed.
+  triangulation_min_overlap_fraction: 0.5
   min_overlap_fraction: 0.5
   # Spec 4.5: co-located segments may lie on different chromosome copies, so a
   # group is PROVISIONAL until phase is established.

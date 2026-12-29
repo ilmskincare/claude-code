@@ -15,7 +15,9 @@ from typing import Any, Sequence
 
 from .annotate import Annotator
 from .audit import AuditLog
-from .clustering import Cluster, all_refusals, cluster_by_overlap, refuse_autocluster
+from .clustering import (
+    Cluster, all_refusals, cluster_by_overlap, confirm_triangulations, refuse_autocluster,
+)
 from .config import Config, default_config_path
 from .conflicts import ConflictRegister
 from .filtering import apply_filter
@@ -230,6 +232,15 @@ def cmd_cluster(args) -> int:
         audit.close()
         return 2
     clusters = cluster_by_overlap(paternal_pool(dataset) or dataset.matches, config, audit)
+    legs = []
+    if args.cross_matches:
+        from .parsers import load_cross_matches
+
+        legs = load_cross_matches(args.cross_matches)
+        audit.record("cross_matches_loaded", count=len(legs), exhaustive=args.exhaustive)
+    clusters = confirm_triangulations(
+        clusters, legs, config, audit, register, exhaustive=args.exhaustive
+    )
     dataset.meta["clusters"] = [
         {
             "cluster_id": c.cluster_id,
@@ -245,8 +256,9 @@ def cmd_cluster(args) -> int:
     ]
     path = _finish(dataset, register, config, "cluster", audit)
     write_clusters(config.out_dir(), clusters)
-    print(f"cluster: {len(clusters)} segment-overlap group(s), all "
-          f"{config.str_('cluster.default_status')} -> {path}")
+    tri = sum(1 for c in clusters if c.is_triangulated)
+    print(f"cluster: {len(clusters)} segment-overlap group(s), "
+          f"{tri} triangulated on cross-match segments -> {path}")
     return 0
 
 
@@ -710,6 +722,11 @@ def build_parser(config_for_help: Config | None = None) -> argparse.ArgumentPars
 
     p = subs.add_parser("cluster", help="stage 5: segment-overlap clustering")
     p.add_argument("--autocluster", action="store_true", help="refused; prints why")
+    p.add_argument("--cross-matches", help="CSV of match-to-match segments: the third leg")
+    p.add_argument(
+        "--exhaustive", action="store_true",
+        help="the cross-match file lists EVERY pair, so a pair with no row shares nothing",
+    )
     p.set_defaults(func=cmd_cluster)
 
     p = subs.add_parser("score", help="stage 6: score hypotheses")
