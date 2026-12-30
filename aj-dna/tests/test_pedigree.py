@@ -13,9 +13,9 @@ import csv
 import pytest
 
 from ajdna.cli import main
-from ajdna.genedrop import BACKEND, simulate, simulate_from_config
+from ajdna.genedrop import BACKEND, PairDistribution, simulate, simulate_from_config
 from ajdna.hypothesis import _path_from_dict
-from ajdna.missing import is_missing
+from ajdna.missing import Missing, Reason, is_missing
 from ajdna.pedigree import Pedigree, PedigreeError, load_pedigree, parse_pairs
 from ajdna.types import Sex
 
@@ -268,6 +268,89 @@ def test_gene_drop_is_deterministic_for_a_seed():
     assert one.pairs != other.pairs
 
 
+def test_inserting_an_unrelated_person_leaves_every_shared_pair_bit_identical():
+    """Each person draws from a private substream keyed on who they are.
+
+    One shared stream consumed in pedigree order means that adding anybody,
+    related to the measured pairs or not, reshuffles every figure already
+    computed, so a change after new people are added cannot be told apart from
+    a change in the random numbers.
+    """
+    pairs = [("X", "Y"), ("Z", "H"), ("A", "B")]
+    base = drop(family(), pairs, n=30, min_segment=8.0, seed=5)
+    # The newcomers go in FIRST, so they also shift everybody's position in order().
+    grown = Pedigree.build(
+        {
+            "Q": ("QF", "QM"),
+            "R": ("Q", "RM"),
+            "A": ("G1", "G2"),
+            "B": ("G1", "G2"),
+            "H": ("G1", "W2"),
+            "X": ("A", "SA"),
+            "Y": ("SB", "B"),
+            "Z": ("X", "SX"),
+        }
+    )
+    assert grown.order() != family().order()
+    more = drop(grown, pairs + [("Q", "R")], n=30, min_segment=8.0, seed=5)
+    for a, b in pairs:
+        assert more.for_pair(a, b).totals == base.for_pair(a, b).totals
+        assert more.for_pair(a, b).longests == base.for_pair(a, b).longests
+    assert more.seed == base.seed == 5
+
+
+def test_a_person_s_draws_do_not_depend_on_the_order_pairs_are_listed():
+    one = drop(family(), [("X", "Y"), ("Z", "H")], n=20, seed=5)
+    two = drop(family(), [("Z", "H"), ("X", "Y")], n=20, seed=5)
+    assert one.for_pair("X", "Y").totals == two.for_pair("X", "Y").totals
+
+
+def _dist(totals):
+    return PairDistribution(pair=("P", "Q"), totals=tuple(totals), longests=tuple(totals))
+
+
+def test_quantile_is_linearly_interpolated_between_order_statistics():
+    """Type 7: h = (n - 1) q, interpolated. Not int(q * n) with a silent clamp."""
+    dist = _dist([40.0, 10.0, 30.0, 20.0])
+    assert dist.quantile_total(0.0) == pytest.approx(10.0)
+    assert dist.quantile_total(1.0) == pytest.approx(40.0)
+    assert dist.quantile_total(0.5) == pytest.approx(25.0)      # was 30.0
+    assert dist.quantile_total(0.25) == pytest.approx(17.5)     # was 20.0
+    assert dist.quantile_total(0.95) == pytest.approx(38.5)     # was 40.0
+    import statistics
+
+    cuts = statistics.quantiles([10.0, 20.0, 30.0, 40.0], n=20, method="inclusive")
+    assert dist.quantile_total(0.05) == pytest.approx(cuts[0])
+    assert dist.quantile_total(0.95) == pytest.approx(cuts[-1])
+
+
+def test_quantile_refuses_a_probability_outside_the_unit_interval():
+    for bad in (-0.01, 1.01):
+        with pytest.raises(ValueError):
+            _dist([1.0, 2.0]).quantile_total(bad)
+
+
+def test_quantile_inside_the_zero_mass_is_blank_with_a_reason_not_zero():
+    """A 5% bound of 0.0 is a screen that cannot fail; it is reported as absent."""
+    dist = _dist([0.0, 0.0, 0.0] + [float(v) for v in range(10, 27)])   # 15% zeros
+    assert dist.share_zero == pytest.approx(0.15)
+    low = dist.quantile_total(0.05)
+    assert isinstance(low, Missing)
+    assert low.reason is Reason.ZERO_INFLATED
+    assert "0.15" in low.detail and "0.05" in low.detail
+    # Above the point mass the quantile is an ordinary figure again.
+    assert dist.quantile_total(0.95) == pytest.approx(25.05)
+    # Zeros present but below q: still a figure.
+    few = _dist([0.0] + [float(v) for v in range(1, 100)])
+    assert few.quantile_total(0.05) == pytest.approx(4.95)
+
+
+def test_an_all_zero_pair_has_no_quantile_at_any_level():
+    dist = _dist([0.0] * 10)
+    for q in (0.05, 0.5, 0.95):
+        assert dist.quantile_total(q).reason is Reason.ZERO_INFLATED
+
+
 def test_segment_threshold_only_removes_sharing():
     ped = family()
     loose = drop(ped, [("Z", "Y")], n=200, min_segment=0.0).for_pair("Z", "Y")
@@ -396,6 +479,33 @@ def test_cli_without_simulate_leaves_simulation_columns_blank(tmp_path, project_
     (row,) = list(csv.DictReader((tmp_path / "out" / "pedigree_paths.csv").open(encoding="utf-8")))
     assert row["backend"] == "BLANK" and row["sim_mean_total_cm"] == "BLANK"
     assert row["coefficient_exact"] == "0.125"
+
+
+def test_cli_writes_blank_and_the_reason_for_a_zero_inflated_quantile(
+    tmp_path, project_root, fixtures, capsys
+):
+    """S and M3 are unrelated in the fixture: every replicate shares nothing."""
+    cfg = _cli_config(tmp_path, project_root)
+    code = main(
+        ["--config", str(cfg), "pedigree",
+         "--file", str(fixtures / "pedigree_cousin_marriage.yaml"),
+         "--pairs", "S:M3,S:T", "--simulate", "--replicates", "30"]
+    )
+    assert code == 0
+    out = capsys.readouterr().out
+    rows = list(csv.DictReader((tmp_path / "out" / "pedigree_paths.csv").open(encoding="utf-8")))
+    unrelated, related = rows
+    assert unrelated["sim_share_zero"] == "1.0000"
+    for column in (
+        "sim_p05_total_cm", "sim_p95_total_cm",
+        "sim_p05_total_with_background_cm", "sim_p95_total_with_background_cm",
+    ):
+        assert unrelated[column] == "BLANK"
+    assert unrelated["sim_p05_total_reason"] == "ZERO_INFLATED"
+    assert unrelated["sim_p95_total_reason"] == "ZERO_INFLATED"
+    assert unrelated["sim_mean_total_cm"] == "0.0"          # a measured zero stays a zero
+    assert related["sim_p05_total_cm"] != "BLANK" and related["sim_p05_total_reason"] == ""
+    assert "BLANK (ZERO_INFLATED)" in out
 
 
 def test_cli_reports_a_bad_pair_and_exits_nonzero(tmp_path, project_root, fixtures, capsys):

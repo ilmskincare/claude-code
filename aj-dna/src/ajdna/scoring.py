@@ -22,6 +22,7 @@ from .external import PedsimRequest, run_pedsim
 from .hypothesis import DescentPath, Hypothesis
 from .identity import assert_all_identity_free
 from .missing import Missing, Reason, is_missing, render
+from .normalise import assert_single_platform
 from .reference import Distribution, ReferenceSet
 from .types import Band, Match, Sex, Verdict, Platform, Side
 
@@ -331,6 +332,50 @@ def _pedsim_def(paths: Sequence[DescentPath], label: str, config) -> str:
 # --------------------------------------------------------------------------
 
 
+def analytic_baseline(reference: ReferenceSet, config, audit: AuditLog) -> float:
+    """The endogamy baseline of the spec 6.1 analytic expectation, as configured.
+
+    Which baseline is meant is ``scoring.analytic_baseline``; it is read here and
+    written to the audit log, so the convention in force is stated rather than
+    inferred from whichever figure a caller happened to pass. The result feeds
+    ``analytic_expected_cm`` only. No backend adds it to a distribution.
+    """
+    method = config.str_("scoring.analytic_baseline")
+    detail: dict[str, Any] = {}
+    if method == "survey_residual":
+        genome = config.float_("genome.total_cm")
+        max_coefficient = config.float_("scoring.endogamy_residual_max_coefficient")
+        value = reference.relationships.endogamy_baseline(genome, max_coefficient)
+        detail = {
+            "genome_cm": genome,
+            "max_coefficient": max_coefficient,
+            "table": reference.relationships.source_file.name,
+        }
+    elif method == "coalescent_floor":
+        threshold = config.float_("filter.min_segment_cm")
+        value = reference.background.floor(threshold).coalescent_cm
+        detail = {"threshold_cm": threshold}
+    elif method == "none":
+        value = 0.0
+    else:
+        raise ValueError(
+            f"scoring.analytic_baseline is {method!r}; choose survey_residual, "
+            f"coalescent_floor or none"
+        )
+    audit.record(
+        "analytic_baseline",
+        method=method,
+        baseline_cm=round(value, 6),
+        parameters=detail,
+        note=(
+            "added to coefficient x genome to give analytic_expected_cm, which is "
+            "reported for comparison; it is not added to the table or to any "
+            "simulated distribution"
+        ),
+    )
+    return value
+
+
 def _component(
     distribution: Distribution,
     observed: float,
@@ -534,6 +579,21 @@ def score_hypothesis(
     assert_all_identity_free(pool, where=f"score_hypothesis({hypothesis.hypothesis_id})")
 
     by_id = {m.match_id: m for m in pool}
+    # Spec 4.3: platform totals are never pooled. A hypothesis's likelihood combines
+    # the totals of the testers it names, so those testers must be one platform's.
+    # Checked on the testers actually combined, before anything is scored: a pool
+    # may hold several platforms' matches without a hypothesis mixing them.
+    assert_single_platform(
+        [
+            by_id[p.tester_id]
+            for p in hypothesis.predictions
+            if not p.is_cross_pair
+            and p.tester_id in by_id
+            and by_id[p.tester_id].confidence_band is not Band.NOISE
+        ],
+        config,
+        where=f"score_hypothesis({hypothesis.hypothesis_id})",
+    )
     tester_scores: list[TesterScore] = []
     skipped: list[str] = []
 

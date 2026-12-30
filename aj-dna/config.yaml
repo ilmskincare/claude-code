@@ -81,6 +81,15 @@ normalise:
 filter:
   min_segment_cm: 15.0
   strict_min_segment_cm: 23.0
+  # Spec 5.5: a fully identical region in a match whose total is below this is
+  # registered as a conflict and never raises the relationship estimate. The
+  # figure was bands.reliable_min_total_cm x 10 with the 10 written in code; it
+  # is kept at that value here so moving it into configuration changes no
+  # verdict. It is NOT the full-sibling minimum of the shipped table (2206 cM):
+  # between this floor and that one a FIR is currently not flagged. Raising it
+  # is a decision to take together with how a conflict caps a verdict
+  # (report.conflict_blocks_consistent), since every flag raised here does that.
+  fir_sibling_floor_cm: 680.0
   # Spec 3.2: endogamy signature is many segments of low mean length.
   endogamy_signature_min_segment_count: 40
   endogamy_signature_max_mean_segment_cm: 6.0
@@ -127,6 +136,18 @@ scoring:
   # baseline. 2**(1-8) is third cousin: closer rows are dominated by pedigree
   # sharing, so their residual is mostly noise in the published mean.
   endogamy_residual_max_coefficient: 0.0078125
+  # Spec 6.1: analytic expectation = sum(coefficient) x genome + endogamy baseline.
+  # This names WHICH baseline that is. It is reported beside every scored row as
+  # analytic_expected_cm; it is never added to a backend's distribution (the table
+  # already contains endogamic sharing: docs/deviations.md section 2).
+  #   survey_residual   fitted from the relationship table: published mean minus
+  #                     coefficient x genome over the rows at or below
+  #                     endogamy_residual_max_coefficient (about 52.8 cM with the
+  #                     shipped table). The figure Ashkenazi pairs actually share.
+  #   coalescent_floor  the background model's floor at filter.min_segment_cm
+  #                     (about 0.02 cM at 15 cM). A sanity bound, not a baseline.
+  #   none              no baseline; the pedigree term alone.
+  analytic_baseline: survey_residual
   random_seed: 20261222
 
 genedrop:

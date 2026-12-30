@@ -233,6 +233,121 @@ def test_under_and_over_prediction_are_penalised_asymmetrically(reference, confi
     assert float(low.component_total) < float(high.component_total)
 
 
+# The asymmetry at the tails. The test above sits a quarter of the way out from the
+# mean, the one region where the exponent alone separates the two directions. A
+# verdict is decided at and beyond the published bounds, so these go there.
+
+TAIL_ROWS = [("1C", 2, 2), ("2C", 3, 3)]     # both have a minimum above zero
+
+
+def _tail_score(reference, config, audit, relationship, g1, g2, *, total=None, longest=None):
+    row = reference.relationships.get(relationship)
+    match = mk(
+        "T",
+        total_cm=row.total.mean if total is None else total(row.total),
+        longest=row.longest.mean if longest is None else longest(row.longest),
+    )
+    backend = TableBackend(reference=reference, audit=audit)
+    return score_tester(match, [path(g1, g2)], backend, config, audit, hypothesis_id="H")
+
+
+@pytest.mark.parametrize("relationship,g1,g2", TAIL_ROWS)
+@pytest.mark.parametrize("fraction", [0.10, 0.02, 0.001])
+def test_the_asymmetry_holds_all_the_way_out_to_the_published_bounds(
+    reference, config, audit, relationship, g1, g2, fraction
+):
+    """Equal tail probability either side, right up against each bound."""
+    low = _tail_score(
+        reference, config, audit, relationship, g1, g2,
+        total=lambda d: d.minimum + 2 * fraction * (d.mean - d.minimum),
+    )
+    high = _tail_score(
+        reference, config, audit, relationship, g1, g2,
+        total=lambda d: d.maximum - 2 * fraction * (d.maximum - d.mean),
+    )
+    assert low.direction_total == "PREDICTED_ABOVE_OBSERVED"
+    assert high.direction_total == "PREDICTED_BELOW_OBSERVED"
+    assert float(high.component_total) == pytest.approx(fraction)
+    assert float(low.component_total) == pytest.approx(
+        fraction ** config.float_("scoring.penalty_predicted_above_observed")
+    )
+    assert 0.0 < float(low.component_total) < float(high.component_total)
+
+
+@pytest.mark.parametrize("relationship,g1,g2", TAIL_ROWS)
+@pytest.mark.parametrize(
+    "where", [lambda d: d.minimum, lambda d: d.minimum - 1.0, lambda d: d.minimum / 2],
+    ids=["at_minimum", "below_minimum", "far_below_minimum"],
+)
+@pytest.mark.parametrize("statistic", ["total", "longest"])
+def test_a_shortfall_at_or_beyond_the_published_minimum_is_fatal(
+    reference, config, audit, register, relationship, g1, g2, where, statistic
+):
+    """The hard side: endogamy adds sharing, so nothing explains too little."""
+    score = _tail_score(reference, config, audit, relationship, g1, g2, **{statistic: where})
+    assert getattr(score, f"direction_{statistic}") == "PREDICTED_ABOVE_OBSERVED"
+    assert float(getattr(score, f"component_{statistic}")) == 0.0
+    assert float(score.score) == 0.0
+    hypothesis = Hypothesis("H1", (path(g1, g2),), (Prediction("T"),))
+    row = reference.relationships.get(relationship)
+    match = mk(
+        "T",
+        total_cm=where(row.total) if statistic == "total" else row.total.mean,
+        longest=where(row.longest) if statistic == "longest" else row.longest.mean,
+    )
+    backend = TableBackend(reference=reference, audit=audit)
+    verdict = score_hypothesis(hypothesis, [match], backend, config, audit, register).verdict
+    assert verdict is Verdict.EXCLUDED
+
+
+# Spec 6.2 / 6.5 item 5: an excess is tolerable, because background relatedness and
+# undiscovered paths only ever add sharing. Today the piecewise CDF returns exactly
+# 1.0 at the published maximum, the upper tail is exactly 0.0, and the component and
+# the verdict are the same 0.0 / EXCLUDED a shortfall gets: the asymmetry vanishes
+# exactly where verdicts are decided. These are marked xfail(strict) and NOT skipped:
+# they run on every pass, they certify the defect while it stands, and the suite goes
+# red the moment the behaviour is corrected, so the marker cannot outlive the bug.
+OVERSHARING_IS_HARD_EXCLUDED = pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "over-sharing at or beyond the published maximum scores 0.0 and is EXCLUDED, "
+        "exactly as a shortfall is (scoring._component, reference.Distribution.percentile); "
+        "the fix needs a design decision on the size of the upper tail"
+    ),
+)
+
+
+@OVERSHARING_IS_HARD_EXCLUDED
+@pytest.mark.parametrize("relationship,g1,g2", TAIL_ROWS)
+@pytest.mark.parametrize(
+    "where", [lambda d: d.maximum, lambda d: d.maximum + 1.0, lambda d: d.maximum * 1.5],
+    ids=["at_maximum", "above_maximum", "far_above_maximum"],
+)
+@pytest.mark.parametrize("statistic", ["total", "longest"])
+def test_an_excess_at_or_beyond_the_published_maximum_keeps_a_positive_component(
+    reference, config, audit, relationship, g1, g2, where, statistic
+):
+    score = _tail_score(reference, config, audit, relationship, g1, g2, **{statistic: where})
+    assert getattr(score, f"direction_{statistic}") == "PREDICTED_BELOW_OBSERVED"
+    assert float(getattr(score, f"component_{statistic}")) > 0.0
+    assert float(score.score) > 0.0
+
+
+@OVERSHARING_IS_HARD_EXCLUDED
+@pytest.mark.parametrize("relationship,g1,g2", TAIL_ROWS)
+def test_an_excess_beyond_the_published_maximum_does_not_exclude_a_hypothesis(
+    reference, config, audit, register, relationship, g1, g2
+):
+    """Spec 6.2 at the bound, where test_over_sharing_does_not_reject_a_hypothesis is not."""
+    row = reference.relationships.get(relationship)
+    hypothesis = Hypothesis("H1", (path(g1, g2),), (Prediction("T"),))
+    over = mk("T", total_cm=row.total.maximum + 1.0, longest=row.longest.mean)
+    backend = TableBackend(reference=reference, audit=audit)
+    score = score_hypothesis(hypothesis, [over], backend, config, audit, register)
+    assert float(score.likelihood) > 0.0
+    assert score.verdict is not Verdict.EXCLUDED
+
+
 def test_each_row_records_a_direction_for_both_statistics(reference, config, audit):
     """One field per statistic: the total and the longest segment can disagree."""
     backend = TableBackend(reference=reference, audit=audit)
@@ -624,3 +739,88 @@ def test_the_endogamy_baseline_is_fitted_from_the_survey_not_the_coalescent_floo
     d3 = r3.total.mean - r3.coefficient * g
     d5 = r5.total.mean - r5.coefficient * g
     assert 0.5 < d3 / d5 < 2.0, f"background is not flat: 3C {d3:.1f} vs 5C {d5:.1f}"
+
+
+@pytest.mark.parametrize("method", ["survey_residual", "coalescent_floor", "none"])
+def test_the_analytic_baseline_is_chosen_in_configuration(reference, config, audit, method):
+    from ajdna.scoring import analytic_baseline
+
+    config.data["scoring"]["analytic_baseline"] = method
+    value = analytic_baseline(reference, config, audit)
+    expected = {
+        "survey_residual": reference.relationships.endogamy_baseline(
+            config.float_("genome.total_cm"),
+            config.float_("scoring.endogamy_residual_max_coefficient"),
+        ),
+        "coalescent_floor": reference.background.floor(
+            config.float_("filter.min_segment_cm")
+        ).coalescent_cm,
+        "none": 0.0,
+    }[method]
+    assert value == pytest.approx(expected)
+    assert audit.of_kind("analytic_baseline")[-1]["method"] == method
+
+
+def test_an_unknown_analytic_baseline_is_an_error_not_a_default(reference, config, audit):
+    from ajdna.scoring import analytic_baseline
+
+    config.data["scoring"]["analytic_baseline"] = "whatever"
+    with pytest.raises(ValueError, match="scoring.analytic_baseline"):
+        analytic_baseline(reference, config, audit)
+
+
+def test_the_shipped_baseline_convention_is_the_survey_residual(reference, config, audit):
+    from ajdna.scoring import analytic_baseline
+
+    value = analytic_baseline(reference, config, audit)
+    floor = reference.background.floor(config.float_("filter.min_segment_cm")).coalescent_cm
+    assert value > 30.0 > floor
+
+
+# --------------------------------------------- cross-platform pooling at score
+
+
+def _on(match, platform):
+    from dataclasses import replace
+
+    return replace(match, platform=platform)
+
+
+def test_a_hypothesis_combining_two_platforms_totals_is_refused_at_score(
+    reference, config, audit, register
+):
+    """Spec 4.3. The guard existed and was called only by its own tests."""
+    from ajdna.normalise import CrossPlatformPooling
+
+    hypothesis = Hypothesis("H1", (path(4, 4),), (Prediction("T1"), Prediction("T2")))
+    pool = [mk("T1", 120.0, 30.0), _on(mk("T2", 110.0, 28.0), Platform.MYHERITAGE)]
+    backend = TableBackend(reference=reference, audit=audit)
+    with pytest.raises(CrossPlatformPooling, match=r"score_hypothesis\(H1\)"):
+        score_hypothesis(hypothesis, pool, backend, config, audit, register)
+    # Refused before anything was scored, not after a partial result.
+    assert not audit.of_kind("model")
+
+
+def test_the_pooling_override_has_to_be_set_deliberately(reference, config, audit, register):
+    hypothesis = Hypothesis("H1", (path(4, 4),), (Prediction("T1"), Prediction("T2")))
+    pool = [mk("T1", 120.0, 30.0), _on(mk("T2", 110.0, 28.0), Platform.MYHERITAGE)]
+    backend = TableBackend(reference=reference, audit=audit)
+    assert config.bool_("normalise.allow_cross_platform_pooling") is False
+    config.data["normalise"]["allow_cross_platform_pooling"] = True
+    score = score_hypothesis(hypothesis, pool, backend, config, audit, register)
+    assert len(score.testers) == 2
+
+
+def test_another_platforms_match_the_hypothesis_does_not_name_is_not_pooled(
+    reference, config, audit, register
+):
+    """Several platforms in one dataset is not pooling; adding their totals up is."""
+    hypothesis = Hypothesis("H1", (path(4, 4),), (Prediction("T1"),))
+    pool = [
+        mk("T1", 120.0, 30.0),
+        _on(mk("BYSTANDER", 110.0, 28.0), Platform.MYHERITAGE),
+        _on(mk("NOISE", 9.0, 7.0, band=Band.NOISE), Platform.ANCESTRY),
+    ]
+    backend = TableBackend(reference=reference, audit=audit)
+    score = score_hypothesis(hypothesis, pool, backend, config, audit, register)
+    assert [t.tester_id for t in score.testers] == ["T1"]

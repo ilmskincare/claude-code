@@ -32,6 +32,7 @@ class Reason(str, Enum):
     PLATFORM_LACKS_FIELD = "PLATFORM_LACKS_FIELD"
     OUT_OF_TABLE = "OUT_OF_TABLE"            # outside the reference table range
     TOOL_ABSENT = "TOOL_ABSENT"              # external dependency not installed
+    ZERO_INFLATED = "ZERO_INFLATED"          # quantile falls inside a point mass at zero
 
 
 @dataclass(frozen=True)

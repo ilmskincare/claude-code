@@ -25,11 +25,36 @@ on top of a table lookup would count it twice.
 
 **Implemented:** the `table` backend scores against the empirical distribution
 with no baseline added. The analytic expectation, baseline included, is
-computed and printed on every row as `analytic_expected_cm` for comparison. The
-`simulate` backend simulates pedigree paths only, so the baseline IS added to
-its output. First cousins show the effect plainly: the analytic expectation is
-850 cM and the survey mean is 922.24 cM, the difference being the endogamic
-component the analytic model has to add explicitly.
+computed and printed on every row as `analytic_expected_cm` for comparison; it
+is never the figure scored against.
+
+Which baseline that is, is configuration: `scoring.analytic_baseline`.
+
+| Value | Baseline | With the shipped table |
+|---|---|---|
+| `survey_residual` (shipped) | published mean minus `coefficient x genome`, averaged over the rows at or below `scoring.endogamy_residual_max_coefficient` | about 52.8 cM |
+| `coalescent_floor` | the background model's floor at `filter.min_segment_cm` | about 0.02 cM at 15 cM |
+| `none` | nothing | 0 |
+
+The value in force is written to the audit log as an `analytic_baseline` entry.
+Until this was made explicit the score command passed the coalescent floor,
+so the printed analytic expectation was in effect the pedigree term alone.
+First cousins show the size of the difference: the pedigree term is 850 cM,
+the analytic expectation with the fitted baseline is about 903 cM, and the
+survey mean is 922.24 cM.
+
+No backend adds a baseline to a distribution:
+
+- `table` must not, for the reason above.
+- `simulate` (Ped-sim) models pedigree paths only and returns its empirical
+  distribution as it is. An earlier version of this section said the baseline
+  was added to its output; `SimulateBackend.distributions` has never done so.
+  Its figures are therefore the pedigree component alone and sit below what a
+  match list reports for an Ashkenazi pair.
+- The exploratory gene drop (`pedigree --simulate`) also simulates unrelated
+  founders. The pedigree command reports the fitted survey residual beside its
+  figures, in the `endogamy_baseline_cm` and `*_with_background_cm` columns,
+  and leaves the simulated columns as simulated.
 
 ## 3. The path coefficient is degenerate across relationships
 
@@ -142,6 +167,49 @@ section then states that the assessment was not carried out rather than standing
 empty: an empty heading reads as "assessed, nothing to report", which is a
 different claim from "not assessed", and section 10's vocabulary distinguishes
 the two everywhere else.
+
+## 15. The filter rebuilds a match's figures only where its segments are the whole match
+
+The segment threshold is applied to segment rows. A match's total, longest
+segment, segment count, mean segment and FIR figures then have to describe the
+segments that were kept, or the threshold is logged as applied while the total
+it was applied to is unchanged. But a one-to-one comparison or a partial
+browser export lists some of a match's segments, and their sum is a sum of the
+file, not a total (spec 3.3).
+
+**Implemented:** the figures are recomputed from the retained autosomal
+segments where the segment data covers the match, which means either
+`ingest.segment_files_are_complete` is true or the number of autosomal
+segments supplied equals the segment count the platform reported. Otherwise
+the ingested figures are kept, unscreened. The second test is an
+interpretation; the first is the operator's statement. Each match gets a
+`filter_derivation` audit entry naming the basis (`retained_segments` or
+`ingested`), the reason code where the ingested figures stand, and the figures
+before and after. A recomputed match carries
+`total_cm_used = retained_segments_min_<threshold>cM`.
+
+A recomputed total stands at the filter threshold. The survey table it is then
+scored against was collected at vendor thresholds, so the two sides of that
+comparison are not on the same footing, and the observed side is now the lower
+of the two. Nothing yet refuses or flags such a comparison.
+
+## 16. The cross-platform guard is applied to what a hypothesis combines
+
+Spec 4.3: platform totals are never pooled. `score_hypothesis` raises
+`CrossPlatformPooling` when the testers one hypothesis names, and which are
+present and scored, come from more than one platform, unless
+`normalise.allow_cross_platform_pooling` is set. The score command reports it
+and exits non-zero without writing a checkpoint.
+
+It is deliberately not applied to the whole pool, nor to segment-overlap
+clustering. A dataset routinely holds several platforms' match lists, and the
+shipped example forms a co-location group from segments of two platforms;
+guarding either would abort every multi-platform run at the default setting.
+Whether a cross-platform segment group counts as pooling is an open
+interpretation: a group's `total_cm` is a sum of member segment lengths, which
+the spec treats as near-invariant across chips, not a sum of match totals.
+A cross-pair figure (two people other than the subject) carries no platform of
+its own and is not checked.
 
 ## An exploratory gene drop sits beside, not in place of, Ped-sim
 

@@ -293,3 +293,87 @@ def test_an_unverified_run_warns_on_stderr(run, capsys):
     err = capsys.readouterr().err
     assert "reference data not verified" in err
     assert "provisional" in err
+
+
+def test_the_analytic_expectation_carries_the_survey_baseline_not_the_coalescent_floor(run):
+    """Spec 6.1: coefficient x genome + endogamy baseline.
+
+    The score command used to pass the coalescent floor at the filter threshold,
+    about 0.02 cM, as that baseline, so the printed analytic expectation was the
+    pedigree term alone while the documentation said the baseline was included.
+    Which baseline is meant is configuration (scoring.analytic_baseline).
+    """
+    from ajdna.reference import ReferenceSet
+
+    _pipeline_to_score(run)
+    config = Config.load(run / "config.yaml")
+    assert config.str_("scoring.analytic_baseline") == "survey_residual"
+    genome = config.float_("genome.total_cm")
+    fitted = ReferenceSet.load(config).relationships.endogamy_baseline(
+        genome, config.float_("scoring.endogamy_residual_max_coefficient")
+    )
+    assert fitted > 30.0
+    with (run / "out" / "hypotheses.csv").open(newline="", encoding="utf-8") as fh:
+        rows = [r for r in csv.DictReader(fh) if r["hypothesis_id"] == "H01"]
+    assert rows
+    for row in rows:
+        # H01 is one 3+3 path: coefficient 2 ** (1 - 6).
+        assert float(row["analytic_expected_cm"]) == pytest.approx(
+            genome * 2 ** -5 + fitted, abs=0.01
+        )
+    log = [json.loads(line) for line in (run / "out" / "audit.log").read_text().splitlines()]
+    (entry,) = [e for e in log if e.get("kind") == "analytic_baseline"]
+    assert entry["method"] == "survey_residual"
+    assert entry["baseline_cm"] == pytest.approx(fitted, abs=1e-3)
+    assert "not added to the table" in entry["note"]
+
+
+def test_a_mixed_platform_hypothesis_aborts_the_score_stage(run, capsys):
+    """Spec 4.3, enforced by the pipeline and not only by a unit test of the guard."""
+    import yaml
+
+    assert call(run, "ingest", "--in", str(run / "in"), "--kit-id", "KIT1") == 0
+    assert call(run, "phase", "--side", "maternal", "--testers", "FT0002") == 0
+    assert call(run, "normalise") == 0
+    assert call(run, "filter", "--min-segment", "15.0") == 0
+    assert call(run, "cluster") == 0
+    checkpoint = json.loads((run / "work" / "cluster.json").read_text(encoding="utf-8"))
+    pool = [
+        m for m in checkpoint["matches"]
+        if m["side"] == "PATERNAL_CANDIDATE" and m["confidence_band"] != "NOISE"
+    ]
+    first = pool[0]
+    other = next(m for m in pool if m["platform"] != first["platform"])
+    mixed = run / "mixed.yaml"
+    mixed.write_text(
+        yaml.safe_dump(
+            {
+                "hypotheses": [
+                    {
+                        "hypothesis_id": "HMIX",
+                        "paths": [
+                            {
+                                "common_ancestors": ["A1", "A2"],
+                                "subject_generations": 3,
+                                "match_generations": 3,
+                            }
+                        ],
+                        "predictions": [
+                            {"tester_id": first["match_id"]},
+                            {"tester_id": other["match_id"]},
+                        ],
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    capsys.readouterr()
+    code = call(run, "score", "--model", "table", "--hypotheses", str(mixed))
+    assert code == 2
+    err = capsys.readouterr().err
+    assert "ABORTED" in err and "score_hypothesis(HMIX)" in err
+    assert "allow_cross_platform_pooling" in err
+    assert not (run / "work" / "score.json").is_file()
+    log = (run / "out" / "audit.log").read_text(encoding="utf-8")
+    assert "cross_platform_pooling_refused" in log

@@ -25,8 +25,8 @@ from .genedrop import simulate_from_config
 from .hypothesis import load_hypotheses
 from .ingest import FilePairingError, ingest_directory
 from .litvak import LitvakModule, SearchState
-from .missing import Missing, Reason, is_missing, render
-from .normalise import normalise
+from .missing import Missing, Reason, is_missing, reason_of, render
+from .normalise import CrossPlatformPooling, normalise
 from .pedigree import PedigreeError, load_pedigree, parse_pairs
 from .phasing import paternal_pool, phase
 from .reference import ReferenceSet
@@ -41,7 +41,7 @@ from .report import (
     write_report,
     write_ydna_report,
 )
-from .scoring import make_backend, rank, score_hypothesis
+from .scoring import analytic_baseline, make_backend, rank, score_hypothesis
 from .store import Dataset, load, save
 from .types import Band, ClusterStatus, Conflict, Side
 from .ydna import (
@@ -270,15 +270,26 @@ def cmd_score(args) -> int:
     register = _register_from(dataset)
     pool = paternal_pool(dataset) or dataset.matches
     backend = make_backend(args.model, reference, config, audit, config.work_dir())
+    # The floor is what background.csv is written against. It is NOT the spec 6.1
+    # endogamy baseline: at the filter threshold it is a few hundredths of a cM.
     floor = reference.background.floor(config.float_("filter.min_segment_cm"))
-    scores = rank(
-        [
-            score_hypothesis(
-                h, pool, backend, config, audit, register, endogamy_baseline=floor.coalescent_cm
-            )
-            for h in load_hypotheses(Path(args.hypotheses))
-        ]
-    )
+    baseline = analytic_baseline(reference, config, audit)
+    try:
+        scores = rank(
+            [
+                score_hypothesis(
+                    h, pool, backend, config, audit, register, endogamy_baseline=baseline
+                )
+                for h in load_hypotheses(Path(args.hypotheses))
+            ]
+        )
+    except CrossPlatformPooling as exc:
+        # Spec 4.3. No checkpoint is written: a stage that pooled platforms has no
+        # result to resume from.
+        audit.record("cross_platform_pooling_refused", stage="score", detail=str(exc))
+        audit.close()
+        print(f"ABORTED: {exc}", file=sys.stderr)
+        return 2
     dataset.meta["scores"] = [
         {
             "hypothesis_id": s.hypothesis_id,
@@ -341,6 +352,17 @@ def _genedrop_baseline(config) -> float:
     )
 
 
+def _plus_background(quantile, baseline: float) -> str:
+    return render(quantile if is_missing(quantile) else float(quantile) + baseline, places=1)
+
+
+def _quantile_text(quantile) -> str:
+    """A quantile for the console line; an absent one carries its reason code."""
+    if is_missing(quantile):
+        return f"BLANK ({reason_of(quantile)})"
+    return f"{float(quantile):.0f}"
+
+
 def cmd_pedigree(args) -> int:
     """Enumerate the paths between pairs in a stated pedigree; optionally simulate them.
 
@@ -383,6 +405,8 @@ def cmd_pedigree(args) -> int:
         "coefficient_exact", "paths_account_for_all_sharing", "inbred_common_ancestors",
         "expected_cm_pedigree_only", "backend", "sim_mean_total_cm", "sim_sd_total_cm",
         "sim_p05_total_cm", "sim_p95_total_cm", "sim_mean_longest_cm", "sim_share_zero",
+        # Why a quantile is BLANK, where it is (spec 3.3): empty when it is a figure.
+        "sim_p05_total_reason", "sim_p95_total_reason",
         # The gene drop models pedigree sharing alone, so the comparable figure for an
         # observed total is pedigree PLUS the Ashkenazi background fitted from the survey.
         "endogamy_baseline_cm", "sim_mean_total_with_background_cm",
@@ -406,6 +430,8 @@ def cmd_pedigree(args) -> int:
             }
             for key in fields[9:]:
                 row[key] = "BLANK"
+            # Until a simulation fills them, the quantiles are BLANK because none was run.
+            row["sim_p05_total_reason"] = row["sim_p95_total_reason"] = Reason.NOT_DONE.value
             obs = observed.get((report.subject, report.match))
             if obs is not None:
                 row["observed_total_cm"] = f"{obs:g}"
@@ -415,30 +441,31 @@ def cmd_pedigree(args) -> int:
             )
             if result is not None:
                 dist = result.for_pair(report.subject, report.match)
+                baseline = _genedrop_baseline(config)
+                p05 = dist.quantile_total(0.05)
+                p95 = dist.quantile_total(0.95)
                 row.update(
                     backend=result.backend,
                     sim_mean_total_cm=f"{dist.mean_total:.1f}",
                     sim_sd_total_cm=f"{dist.sd_total:.1f}",
-                    sim_p05_total_cm=f"{dist.quantile_total(0.05):.1f}",
-                    sim_p95_total_cm=f"{dist.quantile_total(0.95):.1f}",
-                    endogamy_baseline_cm=f"{_genedrop_baseline(config):.1f}",
-                    sim_mean_total_with_background_cm=(
-                        f"{dist.mean_total + _genedrop_baseline(config):.1f}"
-                    ),
-                    sim_p05_total_with_background_cm=(
-                        f"{dist.quantile_total(0.05) + _genedrop_baseline(config):.1f}"
-                    ),
-                    sim_p95_total_with_background_cm=(
-                        f"{dist.quantile_total(0.95) + _genedrop_baseline(config):.1f}"
-                    ),
+                    sim_p05_total_cm=render(p05, places=1),
+                    sim_p95_total_cm=render(p95, places=1),
+                    sim_p05_total_reason=reason_of(p05),
+                    sim_p95_total_reason=reason_of(p95),
+                    endogamy_baseline_cm=f"{baseline:.1f}",
+                    sim_mean_total_with_background_cm=f"{dist.mean_total + baseline:.1f}",
+                    # A BLANK quantile stays BLANK: background is not added to an
+                    # absent figure to make a present one.
+                    sim_p05_total_with_background_cm=_plus_background(p05, baseline),
+                    sim_p95_total_with_background_cm=_plus_background(p95, baseline),
                     sim_mean_longest_cm=f"{dist.mean_longest:.1f}",
                     sim_share_zero=f"{dist.share_zero:.4f}",
                 )
                 line += (
                     f"; simulated {dist.mean_total:.0f} cM pedigree"
-                    f" + {_genedrop_baseline(config):.0f} background"
-                    f" = {dist.mean_total + _genedrop_baseline(config):.0f} cM "
-                    f"(5%-95%: {dist.quantile_total(0.05):.0f}-{dist.quantile_total(0.95):.0f})"
+                    f" + {baseline:.0f} background"
+                    f" = {dist.mean_total + baseline:.0f} cM "
+                    f"(5%-95%: {_quantile_text(p05)}-{_quantile_text(p95)})"
                 )
                 if obs is not None:
                     pct = dist.percentile_of_total(obs)

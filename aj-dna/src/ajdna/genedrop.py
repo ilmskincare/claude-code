@@ -25,11 +25,16 @@ No endogamous background is simulated: founders are unrelated. The figures
 are therefore the PEDIGREE component of sharing only, and sit below what a
 match list reports for an Ashkenazi pair.
 
-Deterministic for a given seed (spec 12.4). Standard library only.
+Deterministic for a given seed (spec 12.4), and stable under growth of the
+pedigree: every person draws from a private substream keyed on the seed, the
+replicate, the chromosome and their own id (``_rng_for``), never on their
+position in the pedigree. Adding somebody therefore leaves every figure already
+computed for everybody else bit-identical. Standard library only.
 """
 
 from __future__ import annotations
 
+import hashlib
 import math
 import random
 from bisect import bisect_right
@@ -38,6 +43,7 @@ from typing import Sequence
 
 from .audit import AuditLog
 from .config import Config
+from .missing import Missing, Reason
 from .pedigree import Pedigree, PedigreeError
 
 BACKEND = "genedrop_exploratory"
@@ -73,6 +79,19 @@ def _meiosis(h0: Haplotype, h1: Haplotype, length: float, rng: random.Random) ->
             return out
         pos = nxt
         current ^= 1
+
+
+def _rng_for(seed: int, replicate: int, chrom_index: int, person_id: str) -> random.Random:
+    """The private random stream for one person's two gametes on one chromosome.
+
+    Keyed on identity, not on position in ``pedigree.order()``. A single stream
+    consumed person by person moves every later draw when anybody is inserted
+    ahead, so a figure would change because the pedigree grew and not because
+    the evidence did. The key is hashed with BLAKE2b rather than ``hash()``,
+    which Python salts per process and which would break spec 12.4.
+    """
+    key = f"{seed}\x1f{replicate}\x1f{chrom_index}\x1f{person_id}".encode("utf-8")
+    return random.Random(int.from_bytes(hashlib.blake2b(key, digest_size=8).digest(), "big"))
 
 
 def _shared_intervals(a: Haplotype, b: Haplotype, length: float, into: list) -> None:
@@ -155,9 +174,37 @@ class PairDistribution:
         """How often the pair share nothing above the segment threshold."""
         return sum(1 for v in self.totals if v == 0.0) / len(self.totals)
 
-    def quantile_total(self, q: float) -> float:
+    def quantile_total(self, q: float) -> float | Missing:
+        """The ``q`` quantile of the simulated totals, or ``Missing`` with a reason.
+
+        Linear interpolation between order statistics (Hyndman and Fan type 7:
+        ``h = (n - 1) q``), which is what a reader checking the figure against
+        any standard package will get.
+
+        Where the share of replicates with no sharing at all exceeds ``q`` the
+        quantile lies inside the point mass at zero. Returning 0.0 there reads
+        as a lower bound and makes any screen built on it impossible to fail,
+        so it is returned as ``Missing(ZERO_INFLATED)`` instead: the caller has
+        to handle it, and ``share_zero`` says how large the point mass is.
+        """
+        if not 0.0 <= q <= 1.0:
+            raise ValueError(f"a quantile is taken at a probability in [0, 1], not {q!r}")
+        zero = self.share_zero
+        if zero > q:
+            return Missing(
+                Reason.ZERO_INFLATED,
+                detail=(
+                    f"{zero:.4g} of {len(self.totals)} replicates share nothing above "
+                    f"the segment threshold, which exceeds q={q:g}: the quantile lies "
+                    f"inside the point mass at zero and is not a bound"
+                ),
+            )
         ordered = sorted(self.totals)
-        return ordered[min(len(ordered) - 1, max(0, int(q * len(ordered))))]
+        h = (len(ordered) - 1) * q
+        lower = math.floor(h)
+        if lower + 1 >= len(ordered):
+            return ordered[-1]
+        return ordered[lower] + (h - lower) * (ordered[lower + 1] - ordered[lower])
 
     def percentile_of_total(self, observed: float) -> float:
         """Share of replicates at or below ``observed``, in per cent."""
@@ -215,14 +262,13 @@ def simulate(
         if a == b:
             raise PedigreeError("a pair is two different people")
 
-    rng = random.Random(seed)
     totals: list[list[float]] = [[] for _ in pairs]
     longests: list[list[float]] = [[] for _ in pairs]
-    for _ in range(replicates):
+    for replicate in range(replicates):
         run_total = [0.0] * len(pairs)
         run_longest = [0.0] * len(pairs)
         label = 0
-        for length in chromosome_lengths_cm:
+        for chrom_index, length in enumerate(chromosome_lengths_cm):
             haps: dict[str, tuple[Haplotype, Haplotype]] = {}
             for person in order:
                 if pedigree.is_founder(person):
@@ -230,6 +276,9 @@ def simulate(
                     label += 2
                 else:
                     father, mother = pedigree.parents[person]
+                    # Paternal gamete first, then maternal, from this person's own
+                    # stream: nobody else's presence can move these draws.
+                    rng = _rng_for(seed, replicate, chrom_index, person)
                     haps[person] = (
                         _meiosis(*haps[father], length, rng),
                         _meiosis(*haps[mother], length, rng),
