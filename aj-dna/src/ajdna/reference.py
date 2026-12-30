@@ -184,7 +184,7 @@ class EmpiricalDistribution(Distribution):
             raise ValueError(f"{label} {kind}: an empirical distribution needs replicates")
         return cls(
             minimum=ordered[0],
-            mean=sum(ordered) / len(ordered),
+            mean=math.fsum(ordered) / len(ordered),
             maximum=ordered[-1],
             n=len(ordered),
             label=label,

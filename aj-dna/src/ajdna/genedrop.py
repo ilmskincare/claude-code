@@ -154,7 +154,7 @@ class PairDistribution:
 
     @staticmethod
     def _mean(values: Sequence[float]) -> float:
-        return sum(values) / len(values)
+        return math.fsum(values) / len(values)
 
     @property
     def mean_total(self) -> float:
@@ -163,7 +163,7 @@ class PairDistribution:
     @property
     def sd_total(self) -> float:
         m = self.mean_total
-        return math.sqrt(sum((v - m) ** 2 for v in self.totals) / len(self.totals))
+        return math.sqrt(math.fsum((v - m) ** 2 for v in self.totals) / len(self.totals))
 
     @property
     def mean_longest(self) -> float:
@@ -177,7 +177,7 @@ class PairDistribution:
     @property
     def sd_longest(self) -> float:
         m = self.mean_longest
-        return math.sqrt(sum((v - m) ** 2 for v in self.longests) / len(self.longests))
+        return math.sqrt(math.fsum((v - m) ** 2 for v in self.longests) / len(self.longests))
 
     @property
     def share_zero_longest(self) -> float:
@@ -264,10 +264,10 @@ class GeneDropResult:
         """Between-pair correlation of totals: the reason pairs are not independent."""
         x = self.for_pair(*first).totals
         y = self.for_pair(*second).totals
-        mx, my = sum(x) / len(x), sum(y) / len(y)
-        sxy = sum((a - mx) * (b - my) for a, b in zip(x, y))
-        sxx = sum((a - mx) ** 2 for a in x)
-        syy = sum((b - my) ** 2 for b in y)
+        mx, my = math.fsum(x) / len(x), math.fsum(y) / len(y)
+        sxy = math.fsum((a - mx) * (b - my) for a, b in zip(x, y))
+        sxx = math.fsum((a - mx) ** 2 for a in x)
+        syy = math.fsum((b - my) ** 2 for b in y)
         if sxx == 0 or syy == 0:
             return 0.0
         return sxy / math.sqrt(sxx * syy)

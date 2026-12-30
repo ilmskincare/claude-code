@@ -349,7 +349,7 @@ class SimulateBackend(Backend):
         self.audit.external("pedsim", status="RAN", detail={"replicates": len(values)})
         dist = Distribution(
             minimum=values[0],
-            mean=sum(values) / len(values),
+            mean=math.fsum(values) / len(values),
             maximum=values[-1],
             n=len(values),
             label=label,

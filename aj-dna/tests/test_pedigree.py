@@ -982,3 +982,16 @@ def test_cli_reports_a_bad_pair_and_exits_nonzero(tmp_path, project_root, fixtur
     )
     assert code == 2
     assert "not in the pedigree" in capsys.readouterr().err
+
+
+def test_means_do_not_depend_on_the_order_of_the_replicates():
+    """Python 3.11's sum() and 3.12's give different last digits for the same numbers in a
+    different order, which flipped 'at the mean' between interpreters. fsum does not."""
+    from ajdna.genedrop import PairDistribution
+
+    values = (0.1, 1e16, -1e16, 0.2, 0.3, 7.7, 1e-9) * 13
+    forward = PairDistribution(pair=("A", "B"), totals=values, longests=values)
+    backward = PairDistribution(pair=("A", "B"), totals=values[::-1], longests=tuple(sorted(values)))
+    assert forward.mean_total == backward.mean_total
+    assert forward.mean_longest == backward.mean_longest
+    assert forward.sd_total == backward.sd_total
