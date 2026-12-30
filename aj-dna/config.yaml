@@ -132,6 +132,25 @@ scoring:
   # A component below this is not averaged with the other statistic: one
   # observation the path model cannot produce is not offset by one it can.
   component_veto: 0.02
+  # Spec 6.2 / 6.5 item 5, the excess side only. An observation at or beyond the
+  # PUBLISHED MAXIMUM has an upper tail of exactly zero under the min/mean/max
+  # CDF. Background relatedness and undiscovered paths only ever add sharing, so
+  # that component is floored at this value instead of scoring 0.0, the row is
+  # flagged, and the component veto does not fire on it. A shortfall at or below
+  # the published minimum is NOT floored: it stays 0.0 and EXCLUDED.
+  # On a SIMULATED distribution (the exploratory gene drop) there is no
+  # published maximum, only the largest of N replicates, so the floor applies
+  # to the whole excess side: component = max(tail ** penalty, floor).
+  # Must not exceed 0.5 ** penalty_predicted_below_observed, the component of an
+  # observation exactly at the mean; a larger value is refused.
+  # See docs/asymmetry.md.
+  oversharing_component_floor: 0.05
+  # A hypothesis with any floored excess component can never read better than
+  # this verdict on that evidence. And no hypothesis is EXCLUDED on an excess
+  # alone, floored or not: where it is under the exclusion threshold only
+  # because a tester over-shares, it reads this verdict instead.
+  # Must be a verdict that is neither CONSISTENT nor EXCLUDED.
+  oversharing_verdict_cap: STRAINED
   # Relationship rows at or below this coefficient are used to fit the endogamy
   # baseline. 2**(1-8) is third cousin: closer rows are dominated by pedigree
   # sharing, so their residual is mostly noise in the published mean.

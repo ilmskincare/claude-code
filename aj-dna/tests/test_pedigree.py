@@ -9,15 +9,26 @@ recover without being told it.
 from __future__ import annotations
 
 import csv
+import math
 
 import pytest
 
+from ajdna.audit import AuditLog
+
 from ajdna.cli import main
-from ajdna.genedrop import BACKEND, PairDistribution, simulate, simulate_from_config
+from ajdna.conflicts import ConflictRegister
+from ajdna.genedrop import (
+    BACKEND, DESCRIPTION, GeneDropResult, PairDistribution, simulate, simulate_from_config,
+)
+from ajdna.hypothesis import DescentPath, Hypothesis, Prediction
 from ajdna.hypothesis import _path_from_dict
 from ajdna.missing import Missing, Reason, is_missing
 from ajdna.pedigree import Pedigree, PedigreeError, load_pedigree, parse_pairs
-from ajdna.types import Sex
+from ajdna.reference import EmpiricalDistribution
+from ajdna.scoring import (
+    GeneDropBackend, NoteCode, SimulateBackend, make_backend, score_hypothesis, score_tester,
+)
+from ajdna.types import Band, Match, Platform, Sex, Verdict
 
 
 def family() -> Pedigree:
@@ -349,6 +360,461 @@ def test_an_all_zero_pair_has_no_quantile_at_any_level():
     dist = _dist([0.0] * 10)
     for q in (0.05, 0.5, 0.95):
         assert dist.quantile_total(q).reason is Reason.ZERO_INFLATED
+
+
+# ------------------------------------------------ the longest-segment quantiles
+
+
+def _longest(longests, totals=None):
+    """Totals deliberately different from the longests, so a mix-up cannot pass."""
+    totals = [1000.0 + v for v in longests] if totals is None else totals
+    return PairDistribution(pair=("P", "Q"), totals=tuple(totals), longests=tuple(longests))
+
+
+def test_longest_quantile_is_type_7_on_the_longest_segments_not_the_totals():
+    import statistics
+
+    dist = _longest([40.0, 10.0, 30.0, 20.0])
+    assert dist.quantile_longest(0.0) == pytest.approx(10.0)
+    assert dist.quantile_longest(1.0) == pytest.approx(40.0)
+    assert dist.quantile_longest(0.5) == pytest.approx(25.0)
+    assert dist.quantile_longest(0.25) == pytest.approx(17.5)
+    assert dist.quantile_longest(0.95) == pytest.approx(38.5)
+    cuts = statistics.quantiles([10.0, 20.0, 30.0, 40.0], n=20, method="inclusive")
+    assert dist.quantile_longest(0.05) == pytest.approx(cuts[0])
+    assert dist.quantile_longest(0.95) == pytest.approx(cuts[-1])
+    # The totals are untouched by any of it.
+    assert dist.quantile_total(0.5) == pytest.approx(1025.0)
+
+
+def test_longest_quantile_refuses_a_probability_outside_the_unit_interval():
+    for bad in (-0.01, 1.01):
+        with pytest.raises(ValueError):
+            _longest([1.0, 2.0]).quantile_longest(bad)
+
+
+def test_longest_quantile_inside_the_zero_mass_is_blank_with_a_reason_not_zero():
+    dist = _longest([0.0, 0.0, 0.0] + [float(v) for v in range(10, 27)])   # 15% zeros
+    assert dist.share_zero_longest == pytest.approx(0.15)
+    low = dist.quantile_longest(0.05)
+    assert isinstance(low, Missing)
+    assert low.reason is Reason.ZERO_INFLATED
+    assert "0.15" in low.detail and "0.05" in low.detail
+    assert dist.quantile_longest(0.95) == pytest.approx(25.05)
+    few = _longest([0.0] + [float(v) for v in range(1, 100)])
+    assert few.quantile_longest(0.05) == pytest.approx(4.95)
+    nothing = _longest([0.0] * 10, totals=[0.0] * 10)
+    for q in (0.05, 0.5, 0.95):
+        assert nothing.quantile_longest(q).reason is Reason.ZERO_INFLATED
+
+
+def test_percentile_of_longest_and_its_standard_deviation():
+    dist = _longest([10.0, 20.0, 30.0, 40.0])
+    assert dist.percentile_of_longest(5.0) == 0.0
+    assert dist.percentile_of_longest(20.0) == pytest.approx(50.0)     # at or below
+    assert dist.percentile_of_longest(25.0) == pytest.approx(50.0)
+    assert dist.percentile_of_longest(40.0) == pytest.approx(100.0)
+    assert dist.percentile_of_total(40.0) == 0.0                       # totals start at 1010
+    assert dist.mean_longest == pytest.approx(25.0)
+    assert dist.sd_longest == pytest.approx(math.sqrt(125.0))          # population sd
+    assert _longest([7.0] * 5).sd_longest == 0.0
+
+
+def test_parent_and_child_longest_segment_is_the_longest_chromosome():
+    """They share every chromosome end to end, so the longest segment is chromosome 1."""
+    result = drop(family(), [("X", "A")], n=20)
+    dist = result.for_pair("X", "A")
+    assert all(longest == pytest.approx(max(MAP)) for longest in dist.longests)
+    assert dist.sd_longest == pytest.approx(0.0)
+    for q in (0.0, 0.05, 0.5, 0.95, 1.0):
+        assert dist.quantile_longest(q) == pytest.approx(max(MAP))
+    assert dist.percentile_of_longest(max(MAP) - 1.0) == 0.0
+    assert dist.percentile_of_longest(max(MAP) + 1e-6) == 100.0
+
+
+# ------------------------------------- the gene drop as a named scoring backend
+
+
+def _observed(match_id, total, longest, platform):
+    return Match(
+        match_id=match_id, kit_id="S", total_cm=total, platform=platform, provenance=None,
+        longest_segment_cm=longest, confidence_band=Band.RELIABLE,
+    )
+
+
+def _cousin_backend(config, audit, *, replicates=200):
+    result = simulate_from_config(family(), [("X", "Y")], config, audit, replicates=replicates)
+    return result, GeneDropBackend(
+        result=result, pair_for={"T": ("X", "Y")}, audit=audit, pedigree=family()
+    )
+
+
+def _cousin_paths():
+    return family().descent_paths("X", "Y")
+
+
+def test_a_row_scored_on_the_gene_drop_has_a_numeric_longest_component(config, audit):
+    """Spec 4.3: longest segment is the primary statistic. It used to be BLANK on
+    every simulated row, so the row was scored on the total alone."""
+    result, backend = _cousin_backend(config, audit)
+    dist = result.for_pair("X", "Y")
+    match = _observed("T", dist.mean_total, dist.mean_longest, Platform.ANCESTRY)
+    score = score_tester(match, _cousin_paths(), backend, config, audit, hypothesis_id="H")
+
+    assert score.backend == BACKEND
+    assert not is_missing(score.expected_longest)
+    assert score.expected_longest.kind == "longest_segment_cm"
+    assert score.expected_longest.n == result.replicates
+    assert score.expected_longest.minimum == pytest.approx(min(dist.longests))
+    assert score.expected_longest.mean == pytest.approx(dist.mean_longest)
+    assert score.expected_longest.maximum == pytest.approx(max(dist.longests))
+    assert score.expected_total.mean == pytest.approx(dist.mean_total)
+    assert isinstance(score.component_longest, float)
+    assert 0.0 < score.component_longest <= 1.0
+    assert isinstance(score.percentile_longest, float)
+    assert score.direction_longest == "PREDICTED_BELOW_OBSERVED"       # at the mean
+    assert not score.has_note(NoteCode.PRIMARY_STATISTIC_BLANK)
+    assert BACKEND in score.expected_longest.approximation
+
+
+def test_the_audit_log_says_where_the_longest_distribution_came_from(config, audit):
+    result, backend = _cousin_backend(config, audit)
+    dist = result.for_pair("X", "Y")
+    threshold = config.float_("genedrop.min_segment_cm")
+    platform_threshold = config.float_("normalise.platform_min_segment_cm.ANCESTRY")
+    assert threshold == platform_threshold
+    match = _observed("T", dist.mean_total, dist.mean_longest, Platform.ANCESTRY)
+    score = score_tester(match, _cousin_paths(), backend, config, audit, hypothesis_id="H")
+
+    rows = [e["detail"] for e in audit.of_kind("model") if e["backend"] == BACKEND]
+    scored = [d for d in rows if "observed_longest_cm" in d][-1]
+    assert "empirical" in scored["longest_distribution"]
+    assert "exploratory gene drop" in scored["longest_distribution"]
+    assert "genedrop.min_segment_cm" in scored["longest_distribution"]
+    assert scored["genedrop.min_segment_cm"] == threshold
+    assert scored["observed_platform"] == "ANCESTRY"
+    assert float(scored["normalise.platform_min_segment_cm.ANCESTRY"]) == platform_threshold
+    assert scored["segment_thresholds_agree"] is True
+    assert isinstance(scored["component_longest"], float)
+    built = [d for d in rows if "pedigree_pair" in d][-1]
+    assert built["pedigree_pair"] == "X:Y" and built["spec_6_3_compliant"] is False
+    assert not score.has_note(NoteCode.SEGMENT_THRESHOLD_MISMATCH)
+
+
+def test_a_different_platform_threshold_is_noted_on_the_row_not_refused(config, audit):
+    result, backend = _cousin_backend(config, audit)
+    dist = result.for_pair("X", "Y")
+    simulated = config.float_("genedrop.min_segment_cm")
+    platform_threshold = config.float_("normalise.platform_min_segment_cm.FTDNA")
+    assert simulated != platform_threshold
+    match = _observed("T", dist.mean_total, dist.mean_longest, Platform.FTDNA)
+    score = score_tester(match, _cousin_paths(), backend, config, audit, hypothesis_id="H")
+
+    assert isinstance(score.score, float) and score.score > 0.0          # scored, not refused
+    assert isinstance(score.component_longest, float)
+    (note,) = [n for n in score.notes if n.code is NoteCode.SEGMENT_THRESHOLD_MISMATCH]
+    assert f"{simulated:g} cM" in note.text and f"{platform_threshold:g} cM" in note.text
+    assert "genedrop.min_segment_cm" in note.text and "FTDNA" in note.text
+    assert "SEGMENT_THRESHOLD_MISMATCH" in score.note
+    scored = [
+        e["detail"] for e in audit.of_kind("model")
+        if e["backend"] == BACKEND and "observed_longest_cm" in e["detail"]
+    ][-1]
+    assert scored["segment_thresholds_agree"] is False
+    assert scored["genedrop.min_segment_cm"] == simulated
+    assert float(scored["normalise.platform_min_segment_cm.FTDNA"]) == platform_threshold
+    assert "SEGMENT_THRESHOLD_MISMATCH" in scored["notes"]
+
+
+def test_gene_drop_scoring_is_deterministic_for_a_fixed_seed(config):
+    def run(seed):
+        config.data["scoring"]["random_seed"] = seed
+        audit = AuditLog()
+        result, backend = _cousin_backend(config, audit, replicates=120)
+        match = _observed("T", 700.0, 90.0, Platform.ANCESTRY)
+        score = score_tester(match, _cousin_paths(), backend, config, audit, hypothesis_id="H")
+        dist = result.for_pair("X", "Y")
+        return (
+            dist.longests, dist.quantile_longest(0.5), dist.sd_longest,
+            score.expected_longest, score.percentile_longest, score.component_longest,
+            score.score,
+        )
+
+    seed = config.int_("scoring.random_seed")
+    first, again, other = run(seed), run(seed), run(seed + 1)
+    assert first == again
+    assert first[0] != other[0]
+
+
+def test_the_gene_drop_scores_only_the_pairs_it_simulated(config, audit):
+    result, backend = _cousin_backend(config, audit, replicates=20)
+    stranger = _observed("NOT_SIMULATED", 700.0, 90.0, Platform.ANCESTRY)
+    score = score_tester(stranger, _cousin_paths(), backend, config, audit, hypothesis_id="H")
+    assert is_missing(score.score) and score.score.reason is Reason.NOT_COMPUTABLE
+    assert is_missing(score.component_longest)
+    wrong = GeneDropBackend(
+        result=result, pair_for={"T": ("X", "Z")}, audit=audit, pedigree=family()
+    )
+    score = score_tester(
+        _observed("T", 700.0, 90.0, Platform.ANCESTRY), _cousin_paths(), wrong, config, audit,
+        hypothesis_id="H",
+    )
+    assert is_missing(score.score) and "was not simulated" in score.score.detail
+
+
+# ---- the declared path model must be the pair that was simulated
+
+
+def _declared(g1, g2, half=False):
+    return DescentPath(
+        common_ancestors=("A1", "A2"), subject_generations=g1, match_generations=g2, half=half
+    )
+
+
+def test_a_path_model_the_gene_drop_did_not_simulate_is_not_scored(config, audit):
+    """First cousins were simulated. A hypothesis declaring fourth cousins used to be
+    scored against the first-cousin replicates and read CONSISTENT at 0.5."""
+    result, backend = _cousin_backend(config, audit, replicates=60)
+    dist = result.for_pair("X", "Y")
+    match = _observed("T", dist.mean_total, dist.mean_longest, Platform.ANCESTRY)
+
+    def run(paths):
+        hypothesis = Hypothesis("H", tuple(paths), (Prediction("T"),))
+        return score_hypothesis(hypothesis, [match], backend, config, audit, ConflictRegister())
+
+    right = run([_declared(2, 2)])
+    assert right.verdict is Verdict.CONSISTENT and isinstance(right.likelihood, float)
+
+    wrong = run([_declared(5, 5)])
+    assert is_missing(wrong.likelihood)
+    assert wrong.verdict is not Verdict.CONSISTENT
+    (row,) = wrong.testers
+    assert is_missing(row.score) and row.score.reason is Reason.NOT_COMPUTABLE
+    assert is_missing(row.expected_total) and is_missing(row.expected_longest)
+    for text in (row.score.detail, row.note, wrong.reason):
+        assert "g5+g5" in text and "g2+g2" in text and "X:Y" in text
+    refused = [
+        e["detail"] for e in audit.of_kind("model")
+        if e["detail"].get("declared_paths_match_simulated_pair") is False
+    ]
+    assert refused and refused[-1]["pedigree_pair"] == "X:Y"
+    # Same coefficient is not enough: half siblings once removed is not first cousins.
+    assert is_missing(run([_declared(1, 2, half=True)]).likelihood)
+
+
+def test_a_mismatched_tester_is_named_when_another_carries_the_hypothesis(config, audit):
+    ped = family()
+    result = simulate_from_config(ped, [("X", "Y"), ("Z", "Y")], config, audit, replicates=60)
+    backend = GeneDropBackend(
+        result=result, pair_for={"T1": ("X", "Y"), "T2": ("Z", "Y")}, audit=audit, pedigree=ped
+    )
+    d1 = result.for_pair("X", "Y")
+    d2 = result.for_pair("Z", "Y")
+    pool = [
+        _observed("T1", d1.mean_total, d1.mean_longest, Platform.ANCESTRY),
+        _observed("T2", d2.mean_total, d2.mean_longest, Platform.ANCESTRY),
+    ]
+    # One declared path set for both testers: right for T1 (1C), wrong for T2 (1C1R).
+    hypothesis = Hypothesis("H", (_declared(2, 2),), (Prediction("T1"), Prediction("T2")))
+    out = score_hypothesis(hypothesis, pool, backend, config, audit, ConflictRegister())
+    assert isinstance(out.likelihood, float)
+    assert "Not scored: T2" in out.reason and "g3+g2" in out.reason
+
+
+def test_declared_paths_match_in_either_orientation_and_merged_or_not(config, audit):
+    ped = family()
+    result = simulate_from_config(ped, [("Z", "Y")], config, audit, replicates=30)
+    backend = GeneDropBackend(result=result, pair_for={"T": ("Z", "Y")}, audit=audit, pedigree=ped)
+    dist = result.for_pair("Z", "Y")
+    match = _observed("T", dist.mean_total, dist.mean_longest, Platform.ANCESTRY)
+    unmerged = ped.descent_paths("Z", "Y", merge_couples=False)
+    assert len(unmerged) == 2 and all(p.half for p in unmerged)
+    for paths in ([_declared(3, 2)], [_declared(2, 3)], list(unmerged)):
+        score = score_tester(match, paths, backend, config, audit, hypothesis_id="H")
+        assert isinstance(score.score, float) and score.score > 0.0
+    for paths in ([_declared(2, 2)], [unmerged[0]], [_declared(3, 2), _declared(3, 2)]):
+        score = score_tester(match, paths, backend, config, audit, hypothesis_id="H")
+        assert is_missing(score.score)
+
+
+def test_without_the_pedigree_the_gene_drop_scores_nothing(config, audit):
+    """The declared paths cannot be checked, so the row is BLANK, not assumed right."""
+    result = simulate_from_config(family(), [("X", "Y")], config, audit, replicates=20)
+    backend = GeneDropBackend(result=result, pair_for={"T": ("X", "Y")}, audit=audit)
+    score = score_tester(
+        _observed("T", 700.0, 90.0, Platform.ANCESTRY), _cousin_paths(), backend, config, audit,
+        hypothesis_id="H",
+    )
+    assert is_missing(score.score) and score.score.reason is Reason.NOT_COMPUTABLE
+    assert "no pedigree was supplied" in score.score.detail
+
+
+# ---- gene-drop rows are scored from the replicates; sample extremes bound nothing
+
+
+def test_empirical_tails_are_k_plus_one_over_n_plus_one():
+    dist = EmpiricalDistribution.from_replicates(
+        [30.0, 10.0, 20.0, 40.0], label="p", kind="total_cm", source="s", approximation="a"
+    )
+    assert dist.replicates == (10.0, 20.0, 30.0, 40.0)
+    assert (dist.minimum, dist.mean, dist.maximum, dist.n) == (10.0, 25.0, 40.0, 4)
+    assert dist.hard_bounds is False and "simulated" in dist.range_name
+    assert dist.percentile(20.0) == 0.5 and dist.percentile(5.0) == 0.0
+    assert dist.lower_tail(20.0) == pytest.approx(3 / 5)
+    assert dist.upper_tail(20.0) == pytest.approx(4 / 5)
+    # Outside every replicate the tail is the resolution limit, never zero.
+    assert dist.lower_tail(1.0) == dist.upper_tail(99.0) == dist.tail_resolution == 1 / 5
+    assert dist.share_zero == 0.0 and not dist.lower_tail_inside_zero_mass(1.0)
+    with pytest.raises(ValueError):
+        EmpiricalDistribution.from_replicates(
+            [], label="p", kind="total_cm", source="s", approximation="a"
+        )
+
+
+def test_gene_drop_rows_report_the_empirical_percentile_of_the_replicates(config, audit):
+    """The row used to carry a piecewise CDF through min/mean/max under the label
+    'empirical'; percentile_of_total / percentile_of_longest were never consulted."""
+    result, backend = _cousin_backend(config, audit, replicates=150)
+    dist = result.for_pair("X", "Y")
+    for total, longest in ((700.0, 90.0), (950.0, 140.0), (dist.mean_total, dist.mean_longest)):
+        score = score_tester(
+            _observed("T", total, longest, Platform.ANCESTRY), _cousin_paths(), backend,
+            config, audit, hypothesis_id="H",
+        )
+        assert isinstance(score.expected_total, EmpiricalDistribution)
+        assert score.expected_total.replicates == tuple(sorted(dist.totals))
+        assert score.percentile_total == pytest.approx(dist.percentile_of_total(total) / 100)
+        assert score.percentile_longest == pytest.approx(dist.percentile_of_longest(longest) / 100)
+
+
+def _excess_and_shortfall(config, replicates):
+    audit = AuditLog()
+    result, backend = _cousin_backend(config, audit, replicates=replicates)
+    dist = result.for_pair("X", "Y")
+    hypothesis = Hypothesis("H", _cousin_paths(), (Prediction("T"),))
+
+    def run(total):
+        match = _observed("T", total, dist.mean_longest, Platform.ANCESTRY)
+        return score_hypothesis(hypothesis, [match], backend, config, audit, ConflictRegister())
+
+    return dist, run
+
+
+def test_the_replicate_count_does_not_decide_the_verdict_of_an_excess(config):
+    """1,380 cM against first cousins was STRAINED on 200 replicates (beyond the sample
+    maximum, floored) and EXCLUDED on 2,000 (inside it, tail vetoed): excluded on
+    over-sharing alone, by running a bigger simulation."""
+    floor = config.float_("scoring.oversharing_component_floor")
+    seen = {}
+    for replicates in (40, 400):
+        dist, run = _excess_and_shortfall(config, replicates)
+        seen[replicates] = max(dist.totals)
+        for total in (max(dist.totals) - 1.0, max(dist.totals), 1380.0, 3000.0):
+            out = run(total)
+            (row,) = out.testers
+            assert row.component_total == floor and row.excess_floored_total is True
+            assert not row.has_note(NoteCode.COMPONENT_VETO)
+            assert out.verdict is Verdict.STRAINED
+            (note,) = [n for n in row.notes if n.code is NoteCode.OVERSHARING_FLOORED]
+            assert f"simulated maximum of {replicates} replicates" in note.text
+            assert "not a bound" in note.text
+            assert "published" not in row.note and "published" not in out.reason
+            assert "simulated replicates" in out.reason
+    assert seen[40] != seen[400]
+
+
+def test_the_smallest_replicate_is_not_a_fatal_bound(config):
+    """Below the sample minimum the component used to be exactly 0.0, on 50 replicates
+    but not on 2,000. It is the resolution limit of the replicates, to the penalty."""
+    penalty = config.float_("scoring.penalty_predicted_above_observed")
+    for replicates in (40, 400):
+        dist, run = _excess_and_shortfall(config, replicates)
+        out = run(min(dist.totals) - 25.0)
+        (row,) = out.testers
+        assert row.direction_total == "PREDICTED_ABOVE_OBSERVED"
+        assert row.component_total == pytest.approx((1 / (replicates + 1)) ** penalty)
+        assert 0.0 < float(row.score) and row.excess_floored is False
+        assert out.verdict is Verdict.EXCLUDED
+        assert "simulated range" in out.reason and "published" not in out.reason
+
+
+def _zero_inflated_backend(audit, totals, longests):
+    """Hand-built replicates for a distant pair: a point mass at zero, then a tail."""
+    ped = Pedigree.build({
+        "A": ("G1", "G2"), "B": ("G1", "G2"), "A2": ("A", "S1"), "B2": ("B", "S2"),
+        "X": ("A2", "S3"), "Y": ("B2", "S4"),
+    })
+    result = GeneDropResult(
+        backend=BACKEND, description=DESCRIPTION, seed=1, replicates=len(totals),
+        min_segment_cm=8.0, map_total_cm=TOTAL,
+        pairs=(PairDistribution(pair=("X", "Y"), totals=tuple(totals), longests=tuple(longests)),),
+    )
+    backend = GeneDropBackend(result=result, pair_for={"T": ("X", "Y")}, audit=audit, pedigree=ped)
+    return backend, ped.descent_paths("X", "Y")
+
+
+def test_a_lower_tail_inside_the_zero_mass_is_blank_with_a_reason(config, audit):
+    """genedrop._quantile's convention, applied where the scorer reads a tail."""
+    totals = [0.0] * 4 + [40.0, 60.0, 80.0, 100.0, 150.0, 200.0]
+    longests = [0.0] * 4 + [20.0, 25.0, 30.0, 35.0, 50.0, 70.0]
+    backend, paths = _zero_inflated_backend(audit, totals, longests)
+
+    # Longest below every replicate that has a segment: the primary statistic is BLANK.
+    row = score_tester(
+        _observed("T", 60.0, 10.0, Platform.ANCESTRY), paths, backend, config, audit,
+        hypothesis_id="H",
+    )
+    assert is_missing(row.component_longest)
+    assert row.component_longest.reason is Reason.ZERO_INFLATED
+    assert row.has_note(NoteCode.PRIMARY_STATISTIC_BLANK) and row.has_note(NoteCode.ZERO_INFLATED)
+    assert "0.4 of the 10 simulated replicates" in row.note
+    assert float(row.score) == pytest.approx(
+        float(row.component_total) * config.float_("bands.degraded_weight")
+    )
+    scored = [d["detail"] for d in audit.of_kind("model") if "share_zero_total" in d["detail"]]
+    assert scored[-1]["share_zero_total"] == 0.4 and scored[-1]["share_zero_longest"] == 0.4
+    assert "ZERO_INFLATED" in scored[-1]["notes"]
+
+    # Above the smallest non-zero replicate the tail is measured, and includes the mass.
+    row = score_tester(
+        _observed("T", 60.0, 20.0, Platform.ANCESTRY), paths, backend, config, audit,
+        hypothesis_id="H",
+    )
+    penalty = config.float_("scoring.penalty_predicted_above_observed")
+    assert row.direction_longest == "PREDICTED_ABOVE_OBSERVED"
+    assert row.component_longest == pytest.approx((6 / 11) ** penalty)
+    assert row.percentile_longest == pytest.approx(0.5)
+    assert row.has_note(NoteCode.ZERO_INFLATED)
+
+    # Total below every replicate that shares anything: the row is not scored at all.
+    row = score_tester(
+        _observed("T", 12.0, 25.0, Platform.ANCESTRY), paths, backend, config, audit,
+        hypothesis_id="H",
+    )
+    assert is_missing(row.score) and row.score.reason is Reason.ZERO_INFLATED
+    assert "point mass at zero" in row.score.detail and row.has_note(NoteCode.ZERO_INFLATED)
+
+
+def test_a_pair_with_no_zero_mass_carries_no_zero_inflation_note(config, audit):
+    result, backend = _cousin_backend(config, audit, replicates=40)
+    dist = result.for_pair("X", "Y")
+    assert dist.share_zero == 0.0
+    row = score_tester(
+        _observed("T", dist.mean_total, dist.mean_longest, Platform.ANCESTRY), _cousin_paths(),
+        backend, config, audit, hypothesis_id="H",
+    )
+    assert not row.has_note(NoteCode.ZERO_INFLATED)
+
+
+def test_the_gene_drop_is_never_what_the_simulate_backend_returns(
+    reference, config, audit, tmp_path
+):
+    """Spec 11 and docs/deviations.md: no internal substitute stands in for Ped-sim."""
+    backend = make_backend("simulate", reference, config, audit, tmp_path)
+    assert isinstance(backend, SimulateBackend) and not isinstance(backend, GeneDropBackend)
+    assert backend.name == "simulate"
+    with pytest.raises(ValueError):
+        make_backend(BACKEND, reference, config, audit, tmp_path)
 
 
 def test_segment_threshold_only_removes_sharing():

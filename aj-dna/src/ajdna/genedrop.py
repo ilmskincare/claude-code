@@ -174,41 +174,74 @@ class PairDistribution:
         """How often the pair share nothing above the segment threshold."""
         return sum(1 for v in self.totals if v == 0.0) / len(self.totals)
 
-    def quantile_total(self, q: float) -> float | Missing:
-        """The ``q`` quantile of the simulated totals, or ``Missing`` with a reason.
+    @property
+    def sd_longest(self) -> float:
+        m = self.mean_longest
+        return math.sqrt(sum((v - m) ** 2 for v in self.longests) / len(self.longests))
+
+    @property
+    def share_zero_longest(self) -> float:
+        """How often the pair have no segment at all above the segment threshold."""
+        return sum(1 for v in self.longests if v == 0.0) / len(self.longests)
+
+    @staticmethod
+    def _quantile(values: Sequence[float], q: float) -> float | Missing:
+        """Type-7 quantile of ``values``, or ``Missing(ZERO_INFLATED)``.
 
         Linear interpolation between order statistics (Hyndman and Fan type 7:
         ``h = (n - 1) q``), which is what a reader checking the figure against
         any standard package will get.
 
-        Where the share of replicates with no sharing at all exceeds ``q`` the
-        quantile lies inside the point mass at zero. Returning 0.0 there reads
-        as a lower bound and makes any screen built on it impossible to fail,
-        so it is returned as ``Missing(ZERO_INFLATED)`` instead: the caller has
-        to handle it, and ``share_zero`` says how large the point mass is.
+        Where the share of replicates at exactly zero exceeds ``q`` the quantile
+        lies inside the point mass at zero. Returning 0.0 there reads as a lower
+        bound and makes any screen built on it impossible to fail, so it is
+        returned as ``Missing(ZERO_INFLATED)`` instead: the caller has to handle
+        it, and the share at zero says how large the point mass is.
         """
         if not 0.0 <= q <= 1.0:
             raise ValueError(f"a quantile is taken at a probability in [0, 1], not {q!r}")
-        zero = self.share_zero
+        zero = sum(1 for v in values if v == 0.0) / len(values)
         if zero > q:
             return Missing(
                 Reason.ZERO_INFLATED,
                 detail=(
-                    f"{zero:.4g} of {len(self.totals)} replicates share nothing above "
+                    f"{zero:.4g} of {len(values)} replicates share nothing above "
                     f"the segment threshold, which exceeds q={q:g}: the quantile lies "
                     f"inside the point mass at zero and is not a bound"
                 ),
             )
-        ordered = sorted(self.totals)
+        ordered = sorted(values)
         h = (len(ordered) - 1) * q
         lower = math.floor(h)
         if lower + 1 >= len(ordered):
             return ordered[-1]
         return ordered[lower] + (h - lower) * (ordered[lower + 1] - ordered[lower])
 
+    def quantile_total(self, q: float) -> float | Missing:
+        """The ``q`` quantile of the simulated totals, or ``Missing`` with a reason.
+
+        See ``_quantile``: type 7, and ``Missing(ZERO_INFLATED)`` where the
+        quantile lies inside the point mass at zero (``share_zero``).
+        """
+        return self._quantile(self.totals, q)
+
     def percentile_of_total(self, observed: float) -> float:
         """Share of replicates at or below ``observed``, in per cent."""
         return 100.0 * sum(1 for v in self.totals if v <= observed) / len(self.totals)
+
+    def quantile_longest(self, q: float) -> float | Missing:
+        """The ``q`` quantile of the simulated longest segments, or ``Missing``.
+
+        Same conventions as ``quantile_total``. The longest segment is the
+        longest single half-identical stretch at or above the segment threshold
+        in the replicate; a replicate with none contributes 0.0, and that point
+        mass is reported by ``share_zero_longest``.
+        """
+        return self._quantile(self.longests, q)
+
+    def percentile_of_longest(self, observed: float) -> float:
+        """Share of replicates whose longest segment is at or below ``observed``, in per cent."""
+        return 100.0 * sum(1 for v in self.longests if v <= observed) / len(self.longests)
 
 
 @dataclass(frozen=True)

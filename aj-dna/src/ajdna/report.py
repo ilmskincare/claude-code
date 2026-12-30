@@ -122,8 +122,8 @@ HYPOTHESIS_COLUMNS = (
     "path_model", "relationship_read", "tester_id", "band", "weight", "observed_total_cm", "expected_total_range",
     "observed_longest_cm", "expected_longest_range", "delta_total_cm", "analytic_expected_cm",
     "percentile_total", "percentile_longest", "direction_total", "direction_longest",
-    "penalty_exponent",
-    "tester_score", "approximation", "conflicts", "sexes_complete", "provenance",
+    "penalty_exponent", "excess_floored",
+    "tester_score", "tester_note", "approximation", "conflicts", "sexes_complete", "provenance",
 )
 
 
@@ -185,7 +185,16 @@ def hypothesis_rows(
                     "direction_total": tester.direction_total,
                     "direction_longest": tester.direction_longest,
                     "penalty_exponent": render(tester.penalty_applied, places=2),
+                    "excess_floored": ";".join(
+                        name
+                        for name, flag in (
+                            ("total", tester.excess_floored_total),
+                            ("longest", tester.excess_floored_longest),
+                        )
+                        if flag
+                    ) or "none",
                     "tester_score": render(tester.score, places=6),
+                    "tester_note": tester.note,
                     "approximation": (
                         tester.expected_total.approximation
                         if not is_missing(tester.expected_total)

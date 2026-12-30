@@ -14,6 +14,7 @@ from ajdna.hypothesis import DescentPath, Hypothesis, HypothesisError, Predictio
 from ajdna.identity import IdentityLeak, assert_identity_free
 from ajdna.missing import Missing, Reason, is_missing, reason_of
 from ajdna.scoring import (
+    NoteCode,
     SimulateBackend,
     TableBackend,
     make_backend,
@@ -301,23 +302,13 @@ def test_a_shortfall_at_or_beyond_the_published_minimum_is_fatal(
 
 
 # Spec 6.2 / 6.5 item 5: an excess is tolerable, because background relatedness and
-# undiscovered paths only ever add sharing. Today the piecewise CDF returns exactly
-# 1.0 at the published maximum, the upper tail is exactly 0.0, and the component and
-# the verdict are the same 0.0 / EXCLUDED a shortfall gets: the asymmetry vanishes
-# exactly where verdicts are decided. These are marked xfail(strict) and NOT skipped:
-# they run on every pass, they certify the defect while it stands, and the suite goes
-# red the moment the behaviour is corrected, so the marker cannot outlive the bug.
-OVERSHARING_IS_HARD_EXCLUDED = pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "over-sharing at or beyond the published maximum scores 0.0 and is EXCLUDED, "
-        "exactly as a shortfall is (scoring._component, reference.Distribution.percentile); "
-        "the fix needs a design decision on the size of the upper tail"
-    ),
-)
+# undiscovered paths only ever add sharing. The piecewise CDF returns exactly 1.0 at
+# the published maximum, so the upper tail is exactly 0.0 there; the component is
+# floored at scoring.oversharing_component_floor instead of scoring 0.0, and the
+# verdict is capped at scoring.oversharing_verdict_cap (docs/asymmetry.md). These
+# tests were xfail(strict) while that excess was scored 0.0 / EXCLUDED like a shortfall.
 
 
-@OVERSHARING_IS_HARD_EXCLUDED
 @pytest.mark.parametrize("relationship,g1,g2", TAIL_ROWS)
 @pytest.mark.parametrize(
     "where", [lambda d: d.maximum, lambda d: d.maximum + 1.0, lambda d: d.maximum * 1.5],
@@ -333,7 +324,6 @@ def test_an_excess_at_or_beyond_the_published_maximum_keeps_a_positive_component
     assert float(score.score) > 0.0
 
 
-@OVERSHARING_IS_HARD_EXCLUDED
 @pytest.mark.parametrize("relationship,g1,g2", TAIL_ROWS)
 def test_an_excess_beyond_the_published_maximum_does_not_exclude_a_hypothesis(
     reference, config, audit, register, relationship, g1, g2
@@ -346,6 +336,233 @@ def test_an_excess_beyond_the_published_maximum_does_not_exclude_a_hypothesis(
     score = score_hypothesis(hypothesis, [over], backend, config, audit, register)
     assert float(score.likelihood) > 0.0
     assert score.verdict is not Verdict.EXCLUDED
+
+
+def test_the_oversharing_floor_and_cap_are_configured(config):
+    assert config.float_("scoring.oversharing_component_floor") == 0.05
+    assert Verdict(config.str_("scoring.oversharing_verdict_cap")) is Verdict.STRAINED
+
+
+@pytest.mark.parametrize("statistic", ["total", "longest"])
+def test_a_floored_excess_component_is_flagged_and_names_the_published_maximum(
+    reference, config, audit, statistic
+):
+    row = reference.relationships.get("2C")
+    score = _tail_score(
+        reference, config, audit, "2C", 3, 3, **{statistic: lambda d: d.maximum + 1.0}
+    )
+    floor = config.float_("scoring.oversharing_component_floor")
+    assert float(getattr(score, f"component_{statistic}")) == floor
+    assert getattr(score, f"excess_floored_{statistic}") is True
+    other = "longest" if statistic == "total" else "total"
+    assert getattr(score, f"excess_floored_{other}") is False
+    assert score.excess_floored is True
+    assert score.has_note(NoteCode.OVERSHARING_FLOORED)
+    maximum = getattr(row, statistic).maximum
+    assert f"published maximum {maximum:g} cM" in score.note
+    assert "oversharing_component_floor" in score.note
+    model = [e for e in audit.of_kind("model") if e["backend"] == "table"][-1]["detail"]
+    assert model[f"excess_floored_{statistic}"] is True
+    assert "OVERSHARING_FLOORED" in model["notes"]
+
+
+def test_the_floor_is_read_from_configuration(reference, config, audit):
+    config.data["scoring"]["oversharing_component_floor"] = 0.11
+    score = _tail_score(reference, config, audit, "2C", 3, 3, total=lambda d: d.maximum)
+    assert float(score.component_total) == 0.11
+    config.data["scoring"]["oversharing_component_floor"] = 0.0
+    with pytest.raises(ValueError, match="oversharing_component_floor"):
+        _tail_score(reference, config, audit, "2C", 3, 3, total=lambda d: d.maximum)
+
+
+def test_an_observation_inside_the_published_range_is_never_floored(reference, config, audit):
+    """The floor applies at or beyond the published maximum, not to a small upper tail."""
+    score = _tail_score(
+        reference, config, audit, "2C", 3, 3,
+        total=lambda d: d.maximum - 2 * 0.001 * (d.maximum - d.mean),
+    )
+    assert float(score.component_total) == pytest.approx(0.001)
+    assert score.excess_floored is False
+    assert not score.has_note(NoteCode.OVERSHARING_FLOORED)
+
+
+def test_the_component_veto_does_not_fire_on_a_floored_excess(reference, config, audit):
+    """Even with the floor configured BELOW the veto, a floored excess never vetoes."""
+    config.data["scoring"]["oversharing_component_floor"] = 0.01
+    veto = config.float_("scoring.component_veto")
+    assert 0.01 < veto
+    score = _tail_score(reference, config, audit, "2C", 3, 3, total=lambda d: d.maximum * 1.5)
+    assert float(score.component_total) == 0.01
+    assert not score.has_note(NoteCode.COMPONENT_VETO)
+    w_total = config.float_("scoring.weight_total_cm")
+    w_longest = config.float_("scoring.weight_longest_cm")
+    # The weighted geometric mean of the floor and the longest segment at its mean.
+    expected = math.exp(w_total * math.log(0.01) + w_longest * math.log(0.5))
+    assert float(score.score) == pytest.approx(expected)
+    assert float(score.score) > 0.01
+
+
+def test_the_veto_still_fires_on_the_other_statistic_of_a_floored_row(
+    reference, config, audit, register
+):
+    """An excess on the total does not shelter a near-impossible longest segment."""
+    row = reference.relationships.get("2C")
+    span = row.longest.mean - row.longest.minimum
+    match = mk("T", total_cm=row.total.maximum + 1.0, longest=row.longest.minimum + 0.2 * span)
+    backend = TableBackend(reference=reference, audit=audit)
+    score = score_tester(match, [path(3, 3)], backend, config, audit, hypothesis_id="H")
+    assert score.excess_floored_total is True
+    assert 0.0 < float(score.component_longest) < config.float_("scoring.component_veto")
+    assert float(score.score) == pytest.approx(float(score.component_longest))
+    assert score.has_note(NoteCode.COMPONENT_VETO) and score.has_note(NoteCode.OVERSHARING_FLOORED)
+    hypothesis = Hypothesis("H1", (path(3, 3),), (Prediction("T"),))
+    verdict = score_hypothesis(hypothesis, [match], backend, config, audit, register).verdict
+    assert verdict is Verdict.EXCLUDED
+
+
+def test_a_vetoed_row_says_it_was_vetoed(reference, config, audit):
+    """The veto's note used to be overwritten by the penalty note on the next line."""
+    score = _tail_score(
+        reference, config, audit, "2C", 3, 3,
+        total=lambda d: d.minimum + 0.2 * (d.mean - d.minimum),
+    )
+    veto = config.float_("scoring.component_veto")
+    assert 0.0 < float(score.component_total) < veto
+    assert float(score.score) == pytest.approx(float(score.component_total))
+    assert score.has_note(NoteCode.COMPONENT_VETO)
+    assert "scoring.component_veto" in score.note and "stands alone" in score.note
+    # The penalty note it used to be replaced by is still there, beside it.
+    assert "penalty exponent" in score.note
+    unvetoed = _tail_score(reference, config, audit, "2C", 3, 3)
+    assert not unvetoed.has_note(NoteCode.COMPONENT_VETO)
+    assert "component_veto" not in unvetoed.note
+
+
+def test_a_floored_excess_caps_the_verdict_below_consistent(reference, config, audit, register):
+    row = reference.relationships.get("2C")
+    hypothesis = Hypothesis("H1", (path(3, 3),), (Prediction("T"),))
+    backend = TableBackend(reference=reference, audit=audit)
+    over = mk("T", total_cm=row.total.maximum + 1.0, longest=row.longest.mean)
+    score = score_hypothesis(hypothesis, [over], backend, config, audit, register)
+    # The likelihood alone would read CONSISTENT; the cap is what stops it.
+    assert float(score.likelihood) >= config.float_("scoring.verdict_consistent_min_likelihood")
+    assert score.verdict is Verdict.STRAINED
+    assert "oversharing_verdict_cap" in score.reason and "T" in score.reason
+    # The same tester just inside the range, with the same likelihood or better, is not capped.
+    inside = mk("T", total_cm=row.total.mean, longest=row.longest.mean)
+    assert (
+        score_hypothesis(hypothesis, [inside], backend, config, audit, register).verdict
+        is Verdict.CONSISTENT
+    )
+
+
+def test_one_floored_tester_caps_a_hypothesis_the_others_would_carry(
+    reference, config, audit, register
+):
+    row = reference.relationships.get("2C")
+    hypothesis = Hypothesis("H1", (path(3, 3),), (Prediction("T1"), Prediction("T2")))
+    backend = TableBackend(reference=reference, audit=audit)
+    pool = [
+        mk("T1", total_cm=row.total.mean, longest=row.longest.mean),
+        mk("T2", total_cm=row.total.maximum * 1.5, longest=row.longest.mean),
+    ]
+    score = score_hypothesis(hypothesis, pool, backend, config, audit, register)
+    assert float(score.likelihood) >= config.float_("scoring.verdict_consistent_min_likelihood")
+    assert score.verdict is Verdict.STRAINED
+    assert "T2" in score.reason and "T1," not in score.reason
+
+
+def test_an_excess_alone_never_excludes_whatever_the_floor(reference, config, audit, register):
+    """Total far above the maximum and no longest segment: 0.05 x degraded_weight is
+    under the exclusion threshold, and the hypothesis is still not EXCLUDED on it."""
+    row = reference.relationships.get("2C")
+    hypothesis = Hypothesis("H1", (path(3, 3),), (Prediction("T"),))
+    backend = TableBackend(reference=reference, audit=audit)
+    over = mk("T", total_cm=row.total.maximum * 1.5, longest=Missing(Reason.NOT_SUPPLIED))
+    score = score_hypothesis(hypothesis, [over], backend, config, audit, register)
+    assert 0.0 < float(score.likelihood) <= config.float_(
+        "scoring.verdict_excluded_max_likelihood"
+    )
+    assert score.verdict is Verdict.STRAINED
+    assert "spec 6.2" in score.reason and "not EXCLUDED" in score.reason
+    # And with a floor far under every threshold, on both statistics at once.
+    config.data["scoring"]["oversharing_component_floor"] = 1e-6
+    both = mk("T", total_cm=row.total.maximum + 1.0, longest=row.longest.maximum + 1.0)
+    score = score_hypothesis(hypothesis, [both], backend, config, audit, register)
+    assert float(score.likelihood) == pytest.approx(1e-6)
+    assert score.verdict is Verdict.STRAINED
+
+
+def test_an_excess_does_not_rescue_a_shortfall_on_the_other_statistic(
+    reference, config, audit, register
+):
+    row = reference.relationships.get("2C")
+    hypothesis = Hypothesis("H1", (path(3, 3),), (Prediction("T"),))
+    backend = TableBackend(reference=reference, audit=audit)
+    match = mk("T", total_cm=row.total.maximum + 1.0, longest=row.longest.minimum)
+    score = score_hypothesis(hypothesis, [match], backend, config, audit, register)
+    (tester,) = score.testers
+    assert tester.excess_floored_total is True and tester.excess_floored_longest is False
+    assert float(tester.component_longest) == 0.0
+    assert float(score.likelihood) == 0.0
+    assert score.verdict is Verdict.EXCLUDED
+
+
+@pytest.mark.parametrize("statistic", ["total", "longest"])
+def test_a_shortfall_is_never_floored_or_flagged(reference, config, audit, statistic):
+    score = _tail_score(reference, config, audit, "2C", 3, 3, **{statistic: lambda d: d.minimum})
+    assert float(getattr(score, f"component_{statistic}")) == 0.0
+    assert score.excess_floored is False
+    assert not score.has_note(NoteCode.OVERSHARING_FLOORED)
+    assert float(score.score) == 0.0
+    assert float(score.score_excluding_excess) == 0.0
+
+
+def test_the_verdict_cap_must_be_an_intermediate_verdict(reference, config, audit, register):
+    row = reference.relationships.get("2C")
+    hypothesis = Hypothesis("H1", (path(3, 3),), (Prediction("T"),))
+    backend = TableBackend(reference=reference, audit=audit)
+    over = mk("T", total_cm=row.total.maximum + 1.0, longest=row.longest.mean)
+    for bad in ("CONSISTENT", "EXCLUDED", "PLAUSIBLE"):
+        config.data["scoring"]["oversharing_verdict_cap"] = bad
+        with pytest.raises(ValueError, match="oversharing_verdict_cap"):
+            score_hypothesis(hypothesis, [over], backend, config, audit, register)
+
+
+def test_a_blended_multi_path_row_with_no_n_is_floored_on_an_excess(
+    reference, config, audit, register
+):
+    """The floor is configuration, so a blended row whose n is BLANK needs no n."""
+    paths = (path(3, 3), path(4, 4))
+    backend = TableBackend(reference=reference, audit=audit)
+    blended = backend.distributions(paths, label="probe")
+    assert is_missing(blended.total.n) and is_missing(blended.longest.n)
+    match = mk("T", total_cm=blended.total.maximum + 5.0, longest=blended.longest.mean)
+    tester = score_tester(match, paths, backend, config, audit, hypothesis_id="H")
+    assert tester.excess_floored_total is True
+    assert float(tester.component_total) == config.float_("scoring.oversharing_component_floor")
+    assert float(tester.score) > 0.0
+    assert f"{blended.total.maximum:g} cM" in tester.note
+    hypothesis = Hypothesis("H1", paths, (Prediction("T"),))
+    score = score_hypothesis(hypothesis, [match], backend, config, audit, register)
+    assert score.verdict is Verdict.STRAINED
+
+
+def test_the_floor_flag_and_the_note_reach_the_hypotheses_table(
+    reference, config, audit, register
+):
+    from ajdna.report import HYPOTHESIS_COLUMNS, hypothesis_rows
+
+    row = reference.relationships.get("2C")
+    hypothesis = Hypothesis("H1", (path(3, 3),), (Prediction("T"),))
+    backend = TableBackend(reference=reference, audit=audit)
+    over = mk("T", total_cm=row.total.maximum + 1.0, longest=row.longest.mean)
+    score = score_hypothesis(hypothesis, [over], backend, config, audit, register)
+    (out,) = hypothesis_rows([score], [over], probabilities([score]))
+    assert {"excess_floored", "tester_note"} <= set(HYPOTHESIS_COLUMNS)
+    assert out["excess_floored"] == "total"
+    assert "OVERSHARING_FLOORED" in out["tester_note"]
+    assert out["verdict"] == "STRAINED"
 
 
 def test_each_row_records_a_direction_for_both_statistics(reference, config, audit):
@@ -824,3 +1041,104 @@ def test_another_platforms_match_the_hypothesis_does_not_name_is_not_pooled(
     backend = TableBackend(reference=reference, audit=audit)
     score = score_hypothesis(hypothesis, pool, backend, config, audit, register)
     assert [t.tester_id for t in score.testers] == ["T1"]
+
+
+# ------------------------------------ an excess is set aside, never rewarded
+
+_RANK = {Verdict.EXCLUDED: 0, Verdict.STRAINED: 1, Verdict.CONSISTENT: 2}
+
+_OVER_SHARERS = {
+    "total_just_inside_maximum": (lambda r: r.total.maximum - 0.01, lambda r: r.longest.mean),
+    "total_above_maximum": (lambda r: r.total.maximum + 1.0, lambda r: r.longest.mean),
+    "longest_above_maximum": (lambda r: r.total.mean, lambda r: r.longest.maximum + 1.0),
+    "both_three_times_maximum": (lambda r: r.total.maximum * 3, lambda r: r.longest.maximum * 3),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_OVER_SHARERS))
+def test_an_excess_never_yields_a_better_verdict_than_the_same_tester_at_the_mean(
+    reference, config, audit, register, case
+):
+    """T2 has a real shortfall. With T1 exactly on the mean (the best a tester can
+    do) the hypothesis is EXCLUDED; T1 sharing MORE than the model allows used to
+    count as 1.0 when set aside and read STRAINED, blaming T1 for the exclusion."""
+    row = reference.relationships.get("2C")
+    backend = TableBackend(reference=reference, audit=audit)
+    hypothesis = Hypothesis("H1", (path(3, 3),), (Prediction("T1"), Prediction("T2")))
+    span = row.longest.mean - row.longest.minimum
+    short = mk("T2", total_cm=row.total.mean, longest=row.longest.minimum + 2 * 0.09 * span)
+
+    def run(t1):
+        return score_hypothesis(hypothesis, [t1, short], backend, config, audit, register)
+
+    at_mean = run(mk("T1", total_cm=row.total.mean, longest=row.longest.mean))
+    assert at_mean.verdict is Verdict.EXCLUDED
+    total, longest = _OVER_SHARERS[case]
+    over = run(mk("T1", total_cm=total(row), longest=longest(row)))
+    assert _RANK[over.verdict] <= _RANK[at_mean.verdict]
+    assert over.verdict is Verdict.EXCLUDED
+    assert float(over.likelihood) <= float(at_mean.likelihood)
+    t1 = next(t for t in over.testers if t.tester_id == "T1")
+    best = next(t for t in at_mean.testers if t.tester_id == "T1")
+    assert float(t1.score_excluding_excess) <= float(best.score)
+    # The exclusion is T2's shortfall; T1's excess is said not to be the cause.
+    assert "only because" not in over.reason
+    assert "not the cause" in over.reason and "T1" in over.reason
+
+
+@pytest.mark.parametrize("with_longest", [True, False], ids=["both_statistics", "total_only"])
+def test_the_verdict_never_improves_and_never_excludes_as_sharing_rises_past_the_mean(
+    reference, config, audit, register, with_longest
+):
+    """Spec 6.2 at the verdict, on the whole excess side. Just inside the published
+    maximum the small measured tail is vetoed and the row used to read EXCLUDED,
+    while at the maximum itself it read STRAINED."""
+    row = reference.relationships.get("2C")
+    backend = TableBackend(reference=reference, audit=audit)
+    hypothesis = Hypothesis("H1", (path(3, 3),), (Prediction("T"),))
+    span = row.total.maximum - row.total.mean
+    totals = [row.total.mean + f * span for f in (0.0, 0.5, 0.9, 0.97, 0.999, 1.0, 1.5)]
+    verdicts, scores = [], []
+    for total in totals:
+        longest = row.longest.mean if with_longest else Missing(Reason.NOT_SUPPLIED)
+        out = score_hypothesis(
+            hypothesis, [mk("T", total_cm=total, longest=longest)], backend, config, audit, register
+        )
+        verdicts.append(out.verdict)
+        scores.append(float(out.likelihood))
+    assert Verdict.EXCLUDED not in verdicts
+    ranks = [_RANK[v] for v in verdicts]
+    assert ranks == sorted(ranks, reverse=True)
+    # The score itself is untouched: the tail just inside the maximum is still
+    # measured, still vetoed, and still ranks the hypothesis last.
+    veto = config.float_("scoring.component_veto")
+    assert scores[4] < veto
+
+
+def test_an_exclusion_resting_on_an_in_range_excess_names_only_that_tester(
+    reference, config, audit, register
+):
+    row = reference.relationships.get("2C")
+    backend = TableBackend(reference=reference, audit=audit)
+    hypothesis = Hypothesis("H1", (path(3, 3),), (Prediction("T1"), Prediction("T2")))
+    pool = [
+        mk("T1", total_cm=row.total.maximum - 0.001, longest=row.longest.mean),
+        mk("T2", total_cm=row.total.mean, longest=row.longest.mean),
+    ]
+    out = score_hypothesis(hypothesis, pool, backend, config, audit, register)
+    assert float(out.likelihood) <= config.float_("scoring.verdict_excluded_max_likelihood")
+    assert out.verdict is Verdict.STRAINED
+    assert "only because T1 shares" in out.reason and "T2" not in out.reason
+    assert "spec 6.2" in out.reason and "upper tail" in out.reason
+    assert "published maximum" not in out.reason        # T1 is inside it
+
+
+def test_a_floor_above_the_at_mean_component_is_refused(reference, config, audit):
+    """An excess must not score better than a perfect fit."""
+    at_mean = 0.5 ** config.float_("scoring.penalty_predicted_below_observed")
+    config.data["scoring"]["oversharing_component_floor"] = at_mean
+    score = _tail_score(reference, config, audit, "2C", 3, 3, total=lambda d: d.maximum)
+    assert float(score.component_total) == at_mean
+    config.data["scoring"]["oversharing_component_floor"] = at_mean + 0.01
+    with pytest.raises(ValueError, match="oversharing_component_floor"):
+        _tail_score(reference, config, audit, "2C", 3, 3, total=lambda d: d.maximum)

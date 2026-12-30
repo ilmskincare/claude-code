@@ -219,8 +219,42 @@ reimplemented. `src/ajdna/genedrop.py` is a plain gene drop on a sex-averaged
 map without interference. It is a deviation and is kept separate for that
 reason:
 
-* it is reached only through `ajdna pedigree --simulate`, never through
-  `score --model simulate`, which still returns BLANK when Ped-sim is absent;
+* from the command line it is reached only through `ajdna pedigree --simulate`,
+  never through `score --model simulate`, which still returns BLANK when
+  Ped-sim is absent;
+* in code it can score a tester through `scoring.GeneDropBackend`, a separately
+  named backend that `make_backend` does not construct and that the simulate
+  backend never falls back to. It exists because the gene drop keeps the
+  longest segment of every replicate, so the primary statistic of spec 4.3 gets
+  an empirical distribution; the Ped-sim wrapper returns totals only and its
+  longest-segment distribution is still BLANK. Rows it scores carry the
+  backend name, the segment threshold the simulation counted above
+  (`genedrop.min_segment_cm`) beside the observed platform's
+  (`normalise.platform_min_segment_cm`), and a `SEGMENT_THRESHOLD_MISMATCH`
+  note where the two differ;
+* a row is scored only where the declared descent paths ARE the simulated
+  pair. `GeneDropBackend` is handed the pedigree and compares the declared
+  paths with the pedigree's own descent paths for that pair (generation counts
+  and number of lines, in either orientation, merged into couples or not).
+  Where they differ, or where no pedigree was handed over, the row is BLANK
+  (`NOT_COMPUTABLE`) with both path sets named, and the hypothesis reason lists
+  it under "Not scored". The result object does not carry its pedigree, so that
+  the pedigree supplied is the one simulated is the caller's statement;
+* its rows are scored from the replicates themselves
+  (`reference.EmpiricalDistribution`), not from a min/mean/max summary of them.
+  Tails are the Monte Carlo estimate `(k + 1) / (n + 1)`. The smallest and
+  largest replicate are printed as the row's range but are sample extremes that
+  move with the replicate count and the seed; they are never bounds (see
+  docs/asymmetry.md, "Simulated distributions");
+* replicates sharing nothing above the segment threshold are a point mass at
+  zero. Where a statistic has one the row carries a `ZERO_INFLATED` note with
+  its size, and the audit log `share_zero_total` / `share_zero_longest`. The
+  lower tail is taken over all replicates, the zero mass included, and is not
+  conditioned on the pair being a match. Where the only replicates at or below
+  the observation are the zeros, the tail lies inside the point mass and is
+  `Missing(ZERO_INFLATED)`: for the longest segment the primary statistic is
+  BLANK and the total is scaled by `bands.degraded_weight`; for the total the
+  row is not scored. This is the convention of `genedrop._quantile`;
 * every result carries the backend name `genedrop_exploratory`, and the audit
   log records `spec_6_3_compliant: false` beside the seed and replicate count;
 * its map and segment threshold are in `config.yaml` under `genedrop`.

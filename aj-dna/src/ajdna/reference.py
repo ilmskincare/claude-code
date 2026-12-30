@@ -6,6 +6,7 @@ with their citations; nothing in this module hard-codes a published figure.
 
 from __future__ import annotations
 
+import bisect
 import csv
 import hashlib
 import math
@@ -110,6 +111,125 @@ class Distribution:
 
     def range_text(self) -> str:
         return f"{self.minimum:g}-{self.maximum:g} cM (mean {self.mean:g})"
+
+    # ---- what the scorer asks of any distribution ----
+
+    @property
+    def hard_bounds(self) -> bool:
+        """True where ``minimum`` and ``maximum`` are bounds a source published.
+
+        A summary of simulated replicates has a smallest and a largest replicate,
+        which move with the replicate count and the seed and bound nothing.
+        """
+        return True
+
+    @property
+    def range_name(self) -> str:
+        """How the range is to be named in a note or a verdict reason."""
+        return "published"
+
+    def lower_tail(self, observed: float) -> float:
+        """Probability of ``observed`` or less."""
+        return self.percentile(observed)
+
+    def upper_tail(self, observed: float) -> float:
+        """Probability of ``observed`` or more."""
+        return 1.0 - self.percentile(observed)
+
+    @property
+    def share_zero(self) -> float | Missing:
+        """Size of the point mass at exactly zero; not known for a published summary."""
+        return Missing(Reason.NOT_COMPUTABLE, detail="a min/mean/max summary has no point mass")
+
+    def lower_tail_inside_zero_mass(self, observed: float) -> bool:
+        return False
+
+
+@dataclass(frozen=True)
+class EmpiricalDistribution(Distribution):
+    """A distribution scored from its replicates, not from min/mean/max.
+
+    ``minimum``, ``mean`` and ``maximum`` are kept because the row prints them,
+    but they are SAMPLE figures: the smallest and largest of ``n`` replicates
+    are not bounds, and nothing here treats them as bounds.
+
+    Tail probabilities are the Monte Carlo estimate ``(k + 1) / (n + 1)``, where
+    ``k`` is the number of replicates at least as extreme as the observation.
+    It is never zero: ``n`` replicates cannot show that a probability is below
+    ``1 / (n + 1)``, so an observation outside every replicate gets that
+    resolution limit rather than an impossible 0.0, and the figure tightens
+    smoothly as ``n`` grows instead of switching at the sample extreme.
+
+    Replicates at exactly zero (a pair sharing nothing above the segment
+    threshold) are a point mass. ``share_zero`` reports it, and
+    ``lower_tail_inside_zero_mass`` says when a lower tail consists of nothing
+    else, which the scorer returns as ``Missing(ZERO_INFLATED)``.
+    """
+
+    replicates: tuple[float, ...] = ()
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        if not self.replicates:
+            raise ValueError(f"{self.label} {self.kind}: an empirical distribution needs replicates")
+        if any(a > b for a, b in zip(self.replicates, self.replicates[1:])):
+            raise ValueError(f"{self.label} {self.kind}: replicates must be sorted")
+
+    @classmethod
+    def from_replicates(
+        cls, values, *, label: str, kind: str, source: str, approximation: str
+    ) -> "EmpiricalDistribution":
+        ordered = tuple(sorted(float(v) for v in values))
+        if not ordered:
+            raise ValueError(f"{label} {kind}: an empirical distribution needs replicates")
+        return cls(
+            minimum=ordered[0],
+            mean=sum(ordered) / len(ordered),
+            maximum=ordered[-1],
+            n=len(ordered),
+            label=label,
+            kind=kind,
+            source=source,
+            approximation=approximation,
+            replicates=ordered,
+        )
+
+    @property
+    def hard_bounds(self) -> bool:
+        return False
+
+    @property
+    def range_name(self) -> str:
+        return f"simulated ({len(self.replicates)} replicates)"
+
+    def percentile(self, observed: float) -> float:
+        """Share of replicates at or below ``observed``, in [0, 1]."""
+        return bisect.bisect_right(self.replicates, observed) / len(self.replicates)
+
+    def density(self, observed: float) -> float:
+        raise NotImplementedError("an empirical distribution is scored by its tails")
+
+    def lower_tail(self, observed: float) -> float:
+        k = bisect.bisect_right(self.replicates, observed)
+        return (k + 1) / (len(self.replicates) + 1)
+
+    def upper_tail(self, observed: float) -> float:
+        k = len(self.replicates) - bisect.bisect_left(self.replicates, observed)
+        return (k + 1) / (len(self.replicates) + 1)
+
+    @property
+    def tail_resolution(self) -> float:
+        """The smallest tail these replicates can report."""
+        return 1.0 / (len(self.replicates) + 1)
+
+    @property
+    def share_zero(self) -> float:
+        return bisect.bisect_right(self.replicates, 0.0) / len(self.replicates)
+
+    def lower_tail_inside_zero_mass(self, observed: float) -> bool:
+        """True where no replicate above zero is at or below ``observed``."""
+        zeros = bisect.bisect_right(self.replicates, 0.0)
+        return zeros > 0 and bisect.bisect_right(self.replicates, observed) <= zeros
 
 
 # --------------------------------------------------------------------------
