@@ -1,0 +1,82 @@
+{
+ "table_id": "segment_distribution_paull_2014",
+ "source_title": "Jeffrey Mark Paull, Gaye Tannenbaum and Jeffrey Briskman, 'Why Autosomal DNA Test Results Are Significantly Different for Ashkenazi Jews', AVOTAYNU Volume XXX, Number 1, Spring 2014, pp. 12-18",
+ "table_on_page": "Table 2, page 14: Differences in Shared DNA Segments Between the Jewish and Non-Jewish Study Groups",
+ "retrieved": "2026-12-22",
+ "retrieved_how": "PDF of the article supplied by the user",
+ "columns": [
+  "band",
+  "jewish_segments",
+  "non_jewish_segments",
+  "segment_difference",
+  "jewish_cm",
+  "non_jewish_cm",
+  "cm_difference"
+ ],
+ "note": "Parenthesised figures in the published table denote negative values; they are transcribed here with a minus sign.",
+ "rows": [
+  [
+   "<3",
+   10.9,
+   8.6,
+   2.4,
+   22.9,
+   16.8,
+   6.1
+  ],
+  [
+   "3 to >5",
+   6.6,
+   1.6,
+   5.0,
+   25.0,
+   5.6,
+   19.4
+  ],
+  [
+   "5 to <8",
+   2.8,
+   0.2,
+   2.6,
+   17.1,
+   1.5,
+   15.6
+  ],
+  [
+   "8 to <12",
+   1.1,
+   0.6,
+   0.5,
+   10.3,
+   5.8,
+   4.5
+  ],
+  [
+   "12 to <15",
+   0.2,
+   0.2,
+   -0.0,
+   2.1,
+   2.2,
+   -0.1
+  ],
+  [
+   ">=15",
+   0.1,
+   0.3,
+   -0.2,
+   2.3,
+   11.3,
+   -9.1
+  ],
+  [
+   "Mean Total",
+   21.6,
+   11.4,
+   10.2,
+   79.7,
+   43.3,
+   36.4
+  ]
+ ]
+}

@@ -1,0 +1,480 @@
+{
+ "table_id": "ashkenazi_shared_dna_diamond_2022",
+ "source_url": "https://larasgenealogy.blogspot.com/2022/08/ashkenazic-shared-dna-survey-august.html",
+ "source_title": "Lara Diamond, Ashkenazic Shared DNA Survey, August 2022 (Lara's Jewnealogy)",
+ "table_on_page": "Table 1: all responses, regardless of Ashkenazic percentage",
+ "retrieved": "2026-12-22",
+ "columns": [
+  "Relationship",
+  "Number of submissions",
+  "Min total shared cM",
+  "Max total shared cM",
+  "Average total shared cM",
+  "Min largest segment",
+  "Max largest segment",
+  "Average largest segment"
+ ],
+ "note": "Transcribed from the published post so the shipped CSV can be re-checked offline. The post also publishes tables stratified by Ashkenazic percentage; this is the unstratified table. Figures are the survey author's, reproduced here for verification.",
+ "rows": [
+  [
+   "Parent/Child",
+   "246",
+   "3377",
+   "3730",
+   "3508.86",
+   "31",
+   "287",
+   "270.44"
+  ],
+  [
+   "Siblings",
+   "245",
+   "2206",
+   "3866",
+   "2655.64",
+   "19.2",
+   "284.3",
+   "184.73"
+  ],
+  [
+   "Half Siblings",
+   "36",
+   "1286",
+   "2167",
+   "1836.71",
+   "79.4",
+   "253.7",
+   "146.83"
+  ],
+  [
+   "Grandparent/Grandchild",
+   "41",
+   "1368",
+   "2312",
+   "1849.89",
+   "92.4",
+   "263.7",
+   "178.14"
+  ],
+  [
+   "Great Grandparent/Great Grandchild",
+   "9",
+   "618",
+   "1091",
+   "843.32",
+   "67",
+   "135",
+   "98.72"
+  ],
+  [
+   "Great-great Grandparent/Great-great Grandchild",
+   "1",
+   "511",
+   "511",
+   "511",
+   "88",
+   "88",
+   "88"
+  ],
+  [
+   "Uncle or Aunt / Niece or Nephew",
+   "285",
+   "671",
+   "2303",
+   "1785.19",
+   "35",
+   "268.8",
+   "125.79"
+  ],
+  [
+   "Half Uncle or Half Aunt / Half Niece or Half Nephew",
+   "26",
+   "638.1",
+   "1985",
+   "1000.86",
+   "64.8",
+   "161.5",
+   "111.8"
+  ],
+  [
+   "Great-Aunt or Great-Uncle / Great-Niece or Great-Nephew",
+   "52",
+   "42",
+   "2034.6",
+   "866.44",
+   "27",
+   "237.6",
+   "90.04"
+  ],
+  [
+   "Half Great-Aunt or Half Great-Uncle / Half Great-Niece or Half Great-Nephew",
+   "10",
+   "153.9",
+   "830",
+   "447.95",
+   "37.6",
+   "134.7",
+   "68.24"
+  ],
+  [
+   "Great-Great-Aunt or Great-Great-Uncle / Great-Great-Niece or Great-Great-Nephew",
+   "6",
+   "620.3",
+   "1019.5",
+   "855.52",
+   "52.1",
+   "107",
+   "74.83"
+  ],
+  [
+   "First cousins",
+   "471",
+   "54",
+   "1610",
+   "922.24",
+   "18",
+   "221",
+   "84.22"
+  ],
+  [
+   "First cousins once removed",
+   "693",
+   "7",
+   "1878",
+   "485.14",
+   "15",
+   "157",
+   "60.79"
+  ],
+  [
+   "First cousins twice removed",
+   "129",
+   "0",
+   "537",
+   "248.93",
+   "0",
+   "108",
+   "44.96"
+  ],
+  [
+   "First cousins three times removed",
+   "26",
+   "51.9",
+   "302.8",
+   "135.07",
+   "17",
+   "72.1",
+   "34.7"
+  ],
+  [
+   "Half first cousins",
+   "19",
+   "192",
+   "852.6",
+   "531.92",
+   "24",
+   "150.7",
+   "75.79"
+  ],
+  [
+   "Half first cousins once removed",
+   "44",
+   "63.7",
+   "500.1",
+   "269.54",
+   "23",
+   "114.6",
+   "53.36"
+  ],
+  [
+   "Half first cousins twice removed",
+   "5",
+   "82.2",
+   "212",
+   "156.84",
+   "36",
+   "75.5",
+   "59.97"
+  ],
+  [
+   "Half first cousins three times removed",
+   "2",
+   "34.7",
+   "54.8",
+   "44.75",
+   "9.2",
+   "10.4",
+   "9.8"
+  ],
+  [
+   "Second cousins",
+   "1081",
+   "6.8",
+   "698",
+   "272.04",
+   "6",
+   "423",
+   "48.62"
+  ],
+  [
+   "Second cousins once removed",
+   "1007",
+   "0",
+   "446",
+   "163.5",
+   "0",
+   "122",
+   "36.63"
+  ],
+  [
+   "Second cousins twice removed",
+   "161",
+   "0",
+   "285.7",
+   "107.57",
+   "0",
+   "88.3",
+   "29.63"
+  ],
+  [
+   "Second cousins three times removed",
+   "27",
+   "0",
+   "177",
+   "85.02",
+   "0",
+   "32",
+   "19.77"
+  ],
+  [
+   "Half second cousins",
+   "95",
+   "30",
+   "407.5",
+   "155.76",
+   "11.8",
+   "112.8",
+   "39.17"
+  ],
+  [
+   "Half second cousins once removed",
+   "112",
+   "0",
+   "243",
+   "86.87",
+   "0",
+   "63",
+   "23.98"
+  ],
+  [
+   "Half second cousins twice removed",
+   "17",
+   "0",
+   "131.6",
+   "46.94",
+   "0",
+   "35.1",
+   "17.41"
+  ],
+  [
+   "Half second cousins three times removed",
+   "4",
+   "30.5",
+   "47.9",
+   "39.2",
+   "12.3",
+   "22.8",
+   "17.55"
+  ],
+  [
+   "Third cousins",
+   "529",
+   "0",
+   "361",
+   "113.1",
+   "0",
+   "91",
+   "27.77"
+  ],
+  [
+   "Third cousins once removed",
+   "419",
+   "0",
+   "215",
+   "76.88",
+   "0",
+   "68",
+   "21.39"
+  ],
+  [
+   "Third cousins twice removed",
+   "52",
+   "0",
+   "173",
+   "63.09",
+   "0",
+   "43.89",
+   "16.57"
+  ],
+  [
+   "Third cousins three times removed",
+   "1",
+   "46",
+   "46",
+   "46",
+   "0",
+   "0",
+   "0"
+  ],
+  [
+   "Half third cousins",
+   "70",
+   "0",
+   "101.9",
+   "30.04",
+   "0",
+   "32.1",
+   "9.37"
+  ],
+  [
+   "Half third cousins once removed",
+   "21",
+   "0",
+   "79.3",
+   "17.65",
+   "0",
+   "18.8",
+   "5.07"
+  ],
+  [
+   "Half third cousins twice removed",
+   "1",
+   "108",
+   "108",
+   "108",
+   "10",
+   "10",
+   "10"
+  ],
+  [
+   "Fourth cousins",
+   "260",
+   "0",
+   "664",
+   "52.76",
+   "0",
+   "55.6",
+   "13.31"
+  ],
+  [
+   "Fourth cousins once removed",
+   "116",
+   "0",
+   "148",
+   "38.83",
+   "0",
+   "41.5",
+   "10.61"
+  ],
+  [
+   "Fourth cousins twice removed",
+   "8",
+   "0",
+   "102.4",
+   "59.34",
+   "0",
+   "31.2",
+   "11.03"
+  ],
+  [
+   "Half fourth cousins",
+   "37",
+   "0",
+   "194",
+   "42.91",
+   "0",
+   "67.9",
+   "16.17"
+  ],
+  [
+   "Half fourth cousins once removed",
+   "6",
+   "0",
+   "62.1",
+   "33.42",
+   "0",
+   "62.1",
+   "21.48"
+  ],
+  [
+   "Half fourth cousins twice removed",
+   "1",
+   "109",
+   "109",
+   "109",
+   "6",
+   "6",
+   "6"
+  ],
+  [
+   "Fifth cousins",
+   "39",
+   "0",
+   "169",
+   "47.55",
+   "0",
+   "33",
+   "8.97"
+  ],
+  [
+   "Fifth cousins once removed",
+   "30",
+   "0",
+   "143.8",
+   "42.34",
+   "0",
+   "38.9",
+   "9.47"
+  ],
+  [
+   "Sixth cousins",
+   "5",
+   "0",
+   "109.5",
+   "47.82",
+   "0",
+   "28",
+   "11.16"
+  ],
+  [
+   "Sixth cousins once removed",
+   "7",
+   "0",
+   "113.8",
+   "74.83",
+   "0",
+   "32",
+   "18.34"
+  ],
+  [
+   "Half sixth cousins",
+   "2",
+   "75",
+   "114",
+   "94.5",
+   "5",
+   "5",
+   "5"
+  ],
+  [
+   "Sixth cousins twice removed",
+   "1",
+   "25.6",
+   "25.6",
+   "25.6",
+   "9.1",
+   "9.1",
+   "9.1"
+  ]
+ ]
+}

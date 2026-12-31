@@ -1,0 +1,18 @@
+# Given-name equivalence sets across Hebrew / Yiddish / German / Russian /
+# English (spec section 10.4). Applied at annotation, never at scoring.
+equivalence_sets:
+  - [Zvi, Hirsch, Hirsh, Herman, Hermann, Grigoriy, Tsvi, Naftali Hirsch]
+  - [Rivka, Rebecca, Rebekah, Riwka, Rifka, Revekka]
+  - [Yetta, Henrietta, Yitta, Etta, Jette, Henriette]
+  - [Ray, Rachel, Rochel, Rahel, Raizel, Reyzl]
+  - [Dov, Ber, Bernard, Berl, Boris, Dov Ber]
+  - [Aryeh, Leib, Leo, Louis, Lev, Leyb]
+  - [Yehuda, Leib, Judah, Julius, Leon]
+  - [Moshe, Moses, Moritz, Morris, Movsha, Moyshe]
+  - [Yaakov, Jacob, Jakob, Yankel, Yankev, Jacques]
+  - [Chaya, Clara, Chaje, Khaya, Klara]
+  - [Sheyne, Jennie, Shayna, Jean]
+  - [Gittel, Gertrude, Gitel, Gusta]
+  - [Elyakum, Getzel, Gotthelf]
+  - [Shmuel, Samuel, Sam, Shmul]
+  - [Dvoyre, Deborah, Dwore, Dora]

@@ -1,0 +1,339 @@
+# AJ-DNA configuration. Spec section 12.1: all thresholds, weights, mutation
+# rates, simulation counts, stemming rules and alias tables live here. No
+# literals in code. A missing key is an error, never a silent default.
+version: "1.0"
+
+genome:
+  # The two-copy genome length of the ANALYTIC expectation (coefficient x this),
+  # i.e. a 3,400 cM map per copy. The exploratory gene drop does not use it: it
+  # runs on genedrop.chromosome_lengths_cm, which sums to 3,536 cM per copy
+  # (7,072 for two). The same relationship therefore differs by 4 per cent
+  # between an analytic column and a simulated one before any segment threshold
+  # (first cousins: 850.0 against 884.0). pedigree_paths.csv names the scale of
+  # each column (expected_cm_scale, sim_map_cm) so the two are not read as one.
+  total_cm: 6800
+
+paths:
+  data_dir: data
+  work_dir: work
+  out_dir: out
+
+reference:
+  relationship_table: ashkenazi_shared_dna_diamond_2022.csv
+  segment_distribution: segment_distribution_paull_2014.csv
+  haplogroup_frequency: haplogroup_frequency_ashkenazi.csv
+  background_model: background_model_ashkenazi.yaml
+  place_aliases: place_aliases.yaml
+  given_names: given_names.yaml
+  litvak_record_systems: litvak_record_systems.yaml
+  # General-population tables are prohibited as a fallback (spec 5.1).
+  allow_general_population_fallback: false
+
+ingest:
+  # Spec 4.1: a subject's own kits must self-match at a parent/child-equivalent
+  # value. Outside this window the files are not the same person and the run
+  # aborts with a file-pairing error.
+  self_match_min_cm: 3400.0
+  self_match_max_cm: 3700.0
+  # Trailing column counts for right-to-left parsing of fixed-tail CSVs whose
+  # name fields may contain commas (spec 4.1, parser requirement).
+  # A match's stated longest segment must agree with the longest segment actually
+  # ingested for it. Disagreement beyond this many cM goes to the conflict register:
+  # a triangulated overlap is not a pairwise segment, and must not be scored as one.
+  # Whether the supplied segment files list EVERY segment for every match. When
+  # false, segment_count and x_cm are left BLANK rather than derived from a file
+  # that may be partial (spec 3.3).
+  segment_files_are_complete: false
+  longest_segment_tolerance_cm: 0.5
+  # Where a match's supplied autosomal segment count equals the count its
+  # platform reported, the filter rebuilds its total from those segments. If the
+  # stated total and the sum of those segments differ by more than this fraction
+  # of the stated total they do not describe the same match: a conflict is
+  # registered and the stated figures are kept rather than overwritten. Shipped
+  # at the same envelope as normalise.expected_total_cm_delta_fraction; with the
+  # counts agreeing the two should really agree to rounding, so tighten it if
+  # your exports allow.
+  total_segment_sum_tolerance_fraction: 0.35
+
+  fixed_tail_columns:
+    gedmatch_one_to_many: 7
+    ancestry_match_export: 6
+    myheritage_export: 5
+    ftdna_family_finder: 6
+
+phasing:
+  method: druid            # druid | segment_union
+  fallback: segment_union
+  min_relatives_for_druid: 2
+  # Spec 4.2: for a male subject X descends only from the mother, so X sharing
+  # on a paternal candidate is a contradiction, not a weak signal.
+  x_on_paternal_is_conflict: true
+  x_cm_tolerance: 0.0
+  # Some platforms publish their own parental-phasing verdict (Ancestry
+  # SideView). It is a genetic determination, so it is admissible, but it is
+  # another tool's result: it is used only where this engine cannot phase a
+  # match itself, i.e. where no segment data was supplied. Where both exist
+  # the engine's own subtraction wins and a disagreement is registered as a
+  # conflict rather than resolved silently (spec 8.3).
+  accept_platform_parent_side: true
+
+normalise:
+  # Spec 4.3: platform totals are not comparable and must never be pooled.
+  allow_cross_platform_pooling: false
+  prefer_unweighted_total_when_available: true
+  # Expected distortion envelope, used to flag platform disagreement rather
+  # than to correct totals.
+  expected_total_cm_delta_fraction: 0.35
+  expected_longest_cm_delta_fraction: 0.02
+  # Per-platform matching thresholds. ISOGG maintains a current comparison
+  # table; these are configuration, not code.
+  platform_min_segment_cm:
+    ANCESTRY: 8.0
+    MYHERITAGE: 6.0
+    FTDNA: 7.0
+    GEDMATCH_UPLOAD: 7.0
+    23ANDME: 7.0
+
+filter:
+  min_segment_cm: 15.0
+  strict_min_segment_cm: 23.0
+  # Spec 5.5: a fully identical region in a match whose total is below this is
+  # registered as a conflict and never raises the relationship estimate. The
+  # figure was bands.reliable_min_total_cm x 10 with the 10 written in code; it
+  # is kept at that value here so moving it into configuration changes no
+  # verdict. It is NOT the full-sibling minimum of the shipped table (2206 cM):
+  # between this floor and that one a FIR is currently not flagged. Raising it
+  # is a decision to take together with how a conflict caps a verdict
+  # (report.conflict_blocks_consistent), since every flag raised here does that.
+  fir_sibling_floor_cm: 680.0
+  # Spec 3.2: endogamy signature is many segments of low mean length.
+  endogamy_signature_min_segment_count: 40
+  endogamy_signature_max_mean_segment_cm: 6.0
+
+bands:
+  # Spec 5.4. Boundaries derive from the 1% / 0.2% linearity breakdown against
+  # a 6,800 cM genome: 1% is 68 cM.
+  reliable_min_total_cm: 68.0
+  reliable_min_longest_cm: 15.0
+  noise_max_total_cm: 14.0      # total_cm strictly below this is NOISE
+  degraded_weight: 0.35          # weight reduction for DEGRADED in scoring
+
+cluster:
+  min_overlap_cm: 15.0
+  min_members_for_triangulation: 3
+  # How much of a cluster's window a match-to-match segment must cover before
+  # that pair's leg of the triangle counts as confirmed.
+  # A cross-match leg shorter than this is not evidence that two matches share a
+  # window, so it cannot confirm a triangulation.
+  min_cross_match_cm: 15.0
+  triangulation_min_overlap_fraction: 0.5
+  min_overlap_fraction: 0.5
+  # Spec 4.5: co-located segments may lie on different chromosome copies, so a
+  # group is PROVISIONAL until phase is established.
+  default_status: PROVISIONAL
+
+scoring:
+  model: table                   # table | simulate
+  # Spec 4.3 / 6.5: longest segment is the primary statistic.
+  weight_longest_cm: 0.7
+  weight_total_cm: 0.3
+  # Spec 6.5 item 5, asymmetric penalty. The spec's mechanical rule is that a
+  # hypothesis requiring a tester to share MORE than observed is penalised more
+  # heavily than one requiring less. Both multipliers are configuration so the
+  # asymmetry can be reversed without a code change; see docs/asymmetry.md.
+  penalty_predicted_above_observed: 3.0
+  penalty_predicted_below_observed: 1.0
+  # The three thresholds below are TAIL PROBABILITIES. They are compared with a
+  # statistic's one-sided tail BEFORE the penalty exponent (and with the
+  # likelihood rebuilt from those tails), never with the penalised component:
+  # 0.02 against tail ** 3 excluded every shortfall in the lowest 27 per cent
+  # of its own distribution (0.271 ** 3 = 0.02), so a TRUE hypothesis was
+  # EXCLUDED a quarter to a half of the time, and nothing below the mean could
+  # read CONSISTENT (0.5 ** 3 = 0.125 < 0.20). The exponents rank hypotheses;
+  # these decide the verdict. A true hypothesis is now excluded on a shortfall
+  # about verdict_excluded_max_likelihood of the time per statistic scored.
+  verdict_consistent_min_likelihood: 0.20
+  verdict_excluded_max_likelihood: 0.02
+  # A statistic whose tail is below this is not averaged with the other one: an
+  # observation the path model cannot produce is not offset by one it can.
+  component_veto: 0.02
+  # A published row built on fewer submissions than this does not have a
+  # minimum that is a bound: the smallest of nine great-grandparent pairs is
+  # under-run by about one genuine pair in eight. Below it a shortfall tail is
+  # held at the resolution limit 1 / (n + 1) instead of scoring a fatal 0.0.
+  # Rows at or above it, and interpolated rows with no n, keep the hard bound.
+  hard_bounds_min_n: 100
+  # Spec 6.2 / 6.5 item 5, the excess side only. An observation at or beyond the
+  # PUBLISHED MAXIMUM has an upper tail of exactly zero under the min/mean/max
+  # CDF. Background relatedness and undiscovered paths only ever add sharing, so
+  # that component is floored at this value instead of scoring 0.0, the row is
+  # flagged, and the component veto does not fire on it. A shortfall at or below
+  # the published minimum is NOT floored: it stays 0.0 and EXCLUDED.
+  # On a SIMULATED distribution (the exploratory gene drop) there is no
+  # published maximum, only the largest of N replicates, so the floor applies
+  # to the whole excess side: component = max(tail ** penalty, floor).
+  # Must not exceed 0.5 ** penalty_predicted_below_observed, the component of an
+  # observation exactly at the mean; a larger value is refused.
+  # See docs/asymmetry.md.
+  oversharing_component_floor: 0.05
+  # A hypothesis with any floored excess component can never read better than
+  # this verdict on that evidence. And no hypothesis is EXCLUDED on an excess
+  # alone, floored or not: where it is under the exclusion threshold only
+  # because a tester over-shares, it reads this verdict instead.
+  # Must be a verdict that is neither CONSISTENT nor EXCLUDED.
+  oversharing_verdict_cap: STRAINED
+  # Relationship rows at or below this coefficient are used to fit the endogamy
+  # baseline. 2**(1-8) is third cousin: closer rows are dominated by pedigree
+  # sharing, so their residual is mostly noise in the published mean.
+  endogamy_residual_max_coefficient: 0.0078125
+  # Spec 6.1: analytic expectation = sum(coefficient) x genome + endogamy baseline.
+  # This names WHICH baseline that is. It is reported beside every scored row as
+  # analytic_expected_cm; it is never added to a backend's distribution (the table
+  # already contains endogamic sharing: docs/deviations.md section 2).
+  #   survey_residual   fitted from the relationship table: published mean minus
+  #                     coefficient x genome over the rows at or below
+  #                     endogamy_residual_max_coefficient (about 52.8 cM with the
+  #                     shipped table). The figure Ashkenazi pairs actually share.
+  #   coalescent_floor  the background model's floor at filter.min_segment_cm
+  #                     (about 0.02 cM at 15 cM). A sanity bound, not a baseline.
+  #   none              no baseline; the pedigree term alone.
+  analytic_baseline: survey_residual
+  random_seed: 20261222
+
+genedrop:
+  # EXPLORATORY gene drop over an explicit pedigree (src/ajdna/genedrop.py).
+  # This is NOT the spec 6.3 backend: the map below is sex-averaged and there
+  # is no interference model. It is used to see the joint distribution of
+  # several related pairs at once, which no single-relationship table gives,
+  # and every result it returns is labelled genedrop_exploratory.
+  # Sex-averaged autosomal lengths in cM, chromosomes 1 to 22 (sum 3,536).
+  chromosome_lengths_cm: [286, 269, 223, 215, 204, 192, 187, 169, 167, 174, 160,
+                          175, 126, 120, 133, 131, 129, 124, 110, 108, 63, 71]
+  # Segments shorter than this are not counted, as on a match list.
+  min_segment_cm: 8.0
+  # A path set whose coefficients sum to more than this (closer than second
+  # cousins, 2 ** -5) gets a LONGEST_NOT_COMPARABLE note when its longest segment
+  # is scored on the gene drop: the simulation has whole chromosomes up to
+  # 286 cM, a match list breaks long segments at coverage gaps, and the survey's
+  # mean longest segment is 6 to 16 cM SHORTER than the simulated one for first
+  # cousins and closer. Totals are unaffected.
+  longest_comparable_max_coefficient: 0.03125
+  replicates: 2000
+
+simulate:
+  # Spec 6.3: Ped-sim must be invoked with sex-specific genetic maps and a
+  # crossover interference model. Both are configurable; neither has a default
+  # that silently falls back to sex-averaged.
+  pedsim_binary: ped-sim
+  replicates: 10000
+  map_file: BLANK                # sex-specific map; BLANK means NOT AVAILABLE
+  interference_file: BLANK       # crossover interference model
+  require_sex_specific_map: true
+  require_interference_model: true
+  published_effects:
+    interference_sd_reduction: 0.104
+    sex_specific_map_sd_increase: 0.042
+    female_to_male_crossover_ratio: 1.6
+    # NOT VERIFIED against the paper, and read by no code (the two figures appear
+    # only in a docstring). The abstract of Caballero et al. 2019 gives the
+    # sixth-cousin range as 9.0 to 13.1 per cent; 0.128 is the figure in this
+    # engine's specification. Check both against the paper before relying on them.
+    sixth_cousin_any_ibd_all_female: 0.128
+    sixth_cousin_any_ibd_male_descent: 0.0905
+
+refused_methods:
+  # Spec 6.4. The engine refuses these and states why.
+  wato:
+    label: What Are The Odds (WATO)
+    reason: Documented as very possibly non-functional under endogamy.
+  leeds:
+    label: Leeds Method
+    reason: >-
+      Documented as very likely non-functional; offered only with raised
+      thresholds and an explicit warning, and disabled by default.
+  autocluster:
+    label: Mutual-match autoclustering
+    reason: Non-functional under endogamy.
+    quantitative_basis:
+      ashkenazi_mutual_match_rate: 0.545
+      non_jewish_mutual_match_rate: 0.008
+      match_rate_ratio_controlled: 68
+      mean_matches_ashkenazi: 2777
+      mean_matches_non_jewish: 672
+      icw_match_ratio: 16.1
+      adsa_icw_records_ashkenazi: 3800000
+      adsa_icw_records_non_jewish: 100000
+      statement: >-
+        At an approximately 50 per cent mutual match rate distinct clusters do
+        not form. The failure is in the assumption, not the implementation:
+        mutual matching does not imply recent common ancestry in this
+        population.
+
+ydna:
+  str_thresholds:            # vendor genetic-distance thresholds by marker level
+    12: 2
+    25: 4
+    37: 7
+    67: 10
+    111: 10
+  snp_mutation_rate_years_per_variant: 83.0
+  haplotree_file: BLANK      # resolved at run time; BLANK means BLANK output
+  # Spec 7.2: printed on every STR report.
+  str_caveat: >-
+    Within an Ashkenazi haplogroup, low STR distance does not imply close
+    relationship. Ashkenazi populations have greatly reduced within-haplogroup
+    STR variability, attributed to reduced male effective population size from
+    founder events and endogamy. STR distance is weak evidence; SNP branch
+    position is the resolving instrument.
+  surname_match_strong_max_steps: 2
+
+annotate:
+  # Spec 9.1: metadata may not alter any score.
+  surname_weighted_mode: false
+  stemming_rules:
+    - ["ski", "sk"]
+    - ["sky", "sk"]
+    - ["mann", "man"]
+    - ["sohn", "son"]
+    - ["oe", "o"]
+    - ["ue", "u"]
+    - ["ae", "a"]
+    - ["ck", "k"]
+    - ["tz", "z"]
+    - ["w", "v"]
+  # Beyond the stemming rules the spec lists. Doubled consonants vary freely in
+  # transliteration (Hoffmann / Hofman), but the spec does not name this fold,
+  # so it is off by default and must be turned on deliberately.
+  collapse_doubled_consonants: false
+  umlaut_map:
+    "\u00f6": "o"
+    "\u00fc": "u"
+    "\u00e4": "a"
+    "\u00df": "ss"
+
+litvak:
+  search_jurisdictions: [russian_empire_lithuania, german_east_prussian]
+  # Spec 10.3: the border is permeable for persons and impermeable for record
+  # systems, so both sides are searched for each family.
+  require_both_sides: true
+  print_revision_list_caveat_on_null: true
+
+report:
+  gps: true
+  # Spec 8.3: a hypothesis carrying an unresolved conflict may not be emitted
+  # as CONSISTENT, whatever its likelihood.
+  conflict_blocks_consistent: true
+  # Conflict categories that are about ONE match. Registered without an explicit
+  # hypothesis, such a conflict caps only the hypotheses that name that match as
+  # a tester; every other category, and any conflict attached to a hypothesis
+  # by name, still bears on every hypothesis it always did.
+  match_scoped_conflict_categories:
+    - X_CHROMOSOME_CONTRADICTION
+    - FIR_IN_DISTANT_MATCH
+    - PLATFORM_DISAGREEMENT
+    - STATED_RELATIONSHIP_INCONSISTENT
+    - FILE_PAIRING
+    - SEGMENT_DISAGREES_WITH_STATED_LONGEST
+    - TOTAL_DISAGREES_WITH_SEGMENT_SUM
+    - DUPLICATE_MATCH_ID
+    - X_ONLY_MATCH

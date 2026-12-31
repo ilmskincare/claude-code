@@ -1,0 +1,81 @@
+name: "AJ-DNA tests"
+
+on:
+  pull_request:
+    paths:
+      - "aj-dna/**"
+      - ".github/workflows/aj-dna-tests.yml"
+  push:
+    branches: [main]
+    paths:
+      - "aj-dna/**"
+      - ".github/workflows/aj-dna-tests.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aj-dna-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: aj-dna
+
+jobs:
+  tests:
+    name: "pytest (Python ${{ matrix.python-version }})"
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # The package declares requires-python = ">=3.11". The floor is tested
+        # rather than asserted, so a change that quietly needs a later version
+        # fails here instead of in someone's environment.
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: aj-dna/pyproject.toml
+
+      - name: Install the package and its test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+
+      - name: Run the test suite
+        run: python -m pytest -q
+
+      - name: Check the engine is deterministic given a fixed seed
+        # Spec 12.4 requires a run to be reproducible from the seed recorded in
+        # audit.log. Two runs of the same input must agree byte for byte.
+        run: |
+          set -euo pipefail
+          printf 'Saiger\nKaplanski\n' > "$RUNNER_TEMP"/surnames.txt
+          printf 'Tilsit\nRagnit\n' > "$RUNNER_TEMP"/places.txt
+          run_once() {
+            rm -rf work out
+            ajdna --config config.yaml ingest --in fixtures
+            for stage in phase normalise filter cluster; do
+              ajdna --config config.yaml "$stage"
+            done
+            ajdna --config config.yaml score \
+              --hypotheses hypotheses.example.yaml --model table
+            ajdna --config config.yaml ydna --haplogroup R1a1 --surnames Saiger
+            ajdna --config config.yaml litvak \
+              --surnames "$RUNNER_TEMP"/surnames.txt --places "$RUNNER_TEMP"/places.txt \
+              --log fixtures/litvak_search_log.yaml
+            ajdna --config config.yaml report
+          }
+          run_once > /dev/null
+          cp out/hypotheses.csv "$RUNNER_TEMP"/first.csv
+          run_once > /dev/null
+          diff "$RUNNER_TEMP"/first.csv out/hypotheses.csv \
+            && echo "deterministic: two runs agree byte for byte"

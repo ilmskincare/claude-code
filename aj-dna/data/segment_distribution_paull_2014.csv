@@ -1,0 +1,8 @@
+band,band_min_cm,band_max_cm,jewish_segments,non_jewish_segments,jewish_cm,non_jewish_cm,delta_cm
+lt3,0,3,10.9,8.6,22.9,16.8,6.1
+3to5,3,5,6.6,1.6,25.0,5.6,19.4
+5to8,5,8,2.8,0.2,17.1,1.5,15.6
+8to12,8,12,1.1,0.6,10.3,5.8,4.5
+12to15,12,15,0.2,0.2,2.1,2.2,-0.1
+ge15,15,BLANK,0.1,0.3,2.3,11.3,-9.1
+total,BLANK,BLANK,21.6,11.4,79.7,43.3,36.4

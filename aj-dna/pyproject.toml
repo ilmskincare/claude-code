@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ajdna"
+version = "1.0.0"
+description = "Relationship inference for autosomal and Y-chromosome DNA in endogamous Ashkenazi populations"
+requires-python = ">=3.11"
+dependencies = [
+  "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+# numpy, pandas and scipy are named in the specification's runtime constraints.
+# Nothing in the engine imports them: every computation it performs is exact
+# arithmetic over small tables, and adding a dependency the code does not use
+# would be a false declaration. Install this extra if downstream analysis needs
+# them in the same environment.
+analysis = ["numpy>=1.26", "pandas>=2.0", "scipy>=1.11"]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+ajdna = "ajdna.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

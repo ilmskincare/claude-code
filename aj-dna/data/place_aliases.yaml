@@ -1,0 +1,49 @@
+# Place-name aliasing (spec section 9.3). Supplied at runtime; extend freely.
+# One settlement may appear under many names across eras, languages and
+# administrations. Aliasing is applied at annotation only, never at scoring.
+places:
+  - canonical: Tilsit
+    aliases: [Tilze, "Tilžė", Sovetsk, "טילזיט", Tylza, Tilza]
+    admin:
+      - { period: "pre-1918", entity: "Kreis Tilsit, Regierungsbezirk Gumbinnen, East Prussia" }
+      - { period: "1918-1945", entity: "Kreis Tilsit-Ragnit / Stadtkreis Tilsit, East Prussia" }
+      - { period: "post-1945", entity: "Sovetsk, Kaliningrad Oblast" }
+    region: Lithuania Minor
+  - canonical: Ragnit
+    aliases: [Ragaine, "Ragainė", Neman, Niemen]
+    admin:
+      - { period: "pre-1918", entity: "Kreis Ragnit, Regierungsbezirk Gumbinnen, East Prussia" }
+      - { period: "post-1945", entity: "Neman, Kaliningrad Oblast" }
+    region: Lithuania Minor
+  - canonical: Pillkallen
+    aliases: [Schlossberg, Dobrovolsk, Pilkalnis]
+    admin:
+      - { period: "pre-1938", entity: "Kreis Pillkallen, Regierungsbezirk Gumbinnen, East Prussia" }
+      - { period: "1938-1945", entity: "Kreis Schlossberg, East Prussia", note: "1938 Germanisation renaming" }
+      - { period: "post-1945", entity: "Dobrovolsk, Kaliningrad Oblast" }
+    region: Lithuania Minor
+  - canonical: Memel
+    aliases: [Klaipeda, "Klaipėda", "מעמל"]
+    admin:
+      - { period: "pre-1920", entity: "Kreis Memel, Regierungsbezirk Koenigsberg, East Prussia" }
+      - { period: "1923-1939", entity: "Klaipeda Region, Lithuania" }
+      - { period: "post-1945", entity: "Klaipeda, Lithuania" }
+    region: Lithuania Minor
+  - canonical: Heydekrug
+    aliases: [Silute, "Šilutė"]
+    admin:
+      - { period: "pre-1920", entity: "Kreis Heydekrug, East Prussia" }
+      - { period: "post-1945", entity: "Silute, Lithuania" }
+    region: Lithuania Minor
+  - canonical: Gumbinnen
+    aliases: [Gusev, Gumbine]
+    admin:
+      - { period: "pre-1945", entity: "Regierungsbezirk Gumbinnen, East Prussia" }
+      - { period: "post-1945", entity: "Gusev, Kaliningrad Oblast" }
+    region: East Prussia
+  - canonical: Markisch Friedland
+    aliases: ["Märkisch Friedland", Miroslawiec, "Mirosławiec"]
+    admin:
+      - { period: "pre-1945", entity: "Kreis Deutsch Krone, West Prussia / Grenzmark" }
+      - { period: "post-1945", entity: "Miroslawiec, Poland" }
+    region: West Prussia

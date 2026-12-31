@@ -1,0 +1,35 @@
+# Researcher-maintained search log. Each entry records one surname-and-place
+# pair against one record system, and the state it is actually in.
+searches:
+  - surname: Saiger
+    place: Tilsit
+    system_id: standesamt
+    state: RESULT
+    detail: "1881 marriage, Standesamt Tilsit, groom's father given as of Memel"
+    citation: "Standesamt Tilsit, Heiratsregister 1881/142"
+  - surname: Saiger
+    place: Tilsit
+    system_id: citizenship_files
+    state: NO_RESULT
+    detail: "no application under this surname 1813-1855"
+  - surname: Saiger
+    place: Tilsit
+    system_id: jewish_community_registers
+    state: NOT_AVAILABLE
+    detail: "Tilsit community registers before 1874 do not survive"
+  - surname: Saiger
+    place: Tilsit
+    system_id: revision_lists
+    state: NO_RESULT
+    detail: "not in the 1858 revision for the adjoining uyezd"
+  - surname: Saiger
+    place: Memel
+    system_id: vital_records
+    state: RESULT
+    detail: "1856 birth, references a father resident in the Lithuanian interior"
+    citation: "LVIA f.1226 ap.1 b.44"
+  - surname: Saiger
+    place: Memel
+    system_id: standesamt
+    state: NO_RESULT
+    detail: "searched 1874-1900, nothing under this stem"
