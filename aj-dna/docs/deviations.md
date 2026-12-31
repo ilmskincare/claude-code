@@ -86,6 +86,32 @@ is piecewise linear through `(min, 0)`, `(mean, 0.5)` and `(max, 1)`. Every row
 records `approximation: piecewise_linear_min_mean_max`. A real density would
 need the underlying submissions, which the survey does not publish.
 
+**Known consequence, OPEN.** The published minimum and maximum are single
+most-extreme submissions, several of them plainly not the stated relationship
+(a 1C1R maximum of 1,878 cM is above the 1C maximum; a full-sibling maximum of
+3,866 cM is above the genome; a 2C longest segment of 423 cM is longer than any
+chromosome). A CDF drawn straight through them is far too flat: at the value
+that is the true 1 per cent point of a gene drop shifted to the survey mean,
+this CDF gives a tail of 0.30 to 0.45 (1C1R upper 0.39 at 791 cM, 4C upper 0.45
+at 111 cM, 1C lower 0.30 at 580 cM). The table backend therefore has little
+power to tell a typical value from an extreme one, and with the verdict now
+decided on calibrated tails (docs/asymmetry.md) it excludes on a shortfall
+only close to the published minimum. Replacing the shape (the gene-drop
+distribution shifted to the survey mean, or the published range clamped to
+simulated percentiles) is the fix; it changes the CDF that
+`test_the_published_mean_sits_at_the_median`,
+`test_the_published_extremes_sit_at_the_ends` and the worked tables in
+docs/asymmetry.md pin, so it needs an owner decision and is not made here.
+Where a pedigree is available, `scoring.GeneDropBackend` scores from simulated
+replicates and does not have this problem.
+
+**Small rows.** A minimum that is the smallest of nine submissions is not a
+bound: about one genuine great-grandparent pair in eight falls under it. For a
+row with fewer than `scoring.hard_bounds_min_n` submissions a shortfall tail is
+held at the resolution limit `1 / (n + 1)` and never scores the fatal 0.0; the
+row carries a `SMALL_SAMPLE_BOUND` note. Larger rows, and interpolated rows
+with no `n`, keep the published minimum as a hard bound.
+
 ## 6. The segment-size inversion point needs a tolerance
 
 Section 5.2 states that the sign inverts at 15 cM. In the shipped table the
@@ -191,7 +217,22 @@ before and after. A recomputed match carries
 A recomputed total stands at the filter threshold. The survey table it is then
 scored against was collected at vendor thresholds, so the two sides of that
 comparison are not on the same footing, and the observed side is now the lower
-of the two. Nothing yet refuses or flags such a comparison.
+of the two. Such a row is scored and carries a `RETAINED_SEGMENT_TOTAL` note
+saying so; it is not refused.
+
+The count-agreement test is not allowed to overwrite a total it contradicts.
+Where the counts agree but the stated total and the sum of the supplied
+segments differ by more than `ingest.total_segment_sum_tolerance_fraction` of
+the larger (a row stating 250 cM in one segment beside one 45 cM segment), a
+`TOTAL_DISAGREES_WITH_SEGMENT_SUM` conflict is registered against that match and
+the stated figures are kept. The tolerance ships loose (0.35): with the counts
+agreeing the two ought to agree to rounding, and it should be tightened where
+the exports allow.
+
+A match with segments, none of them autosomal, whose stated total is no more
+than its X sharing has no measured autosomal sharing. It is set aside
+(`X_ONLY_MATCH` conflict, audit rejection, `total_cm_used =
+x_only_no_autosomal_sharing`), not banded on its X figures and not scored.
 
 ## 16. The cross-platform guard is applied to what a hypothesis combines
 
@@ -220,8 +261,11 @@ map without interference. It is a deviation and is kept separate for that
 reason:
 
 * from the command line it is reached only through `ajdna pedigree --simulate`,
-  never through `score --model simulate`, which still returns BLANK when
-  Ped-sim is absent;
+  never through `score --model simulate`. Where Ped-sim is absent that command
+  substitutes the TABLE backend, never this one: every affected row reads
+  `simulate->table`, the audit log carries a `backend_substitution` entry, and
+  the console line says "table (requested simulate; substituted)". Only a
+  `SimulateBackend` built with no fallback returns BLANK (`TOOL_ABSENT`);
 * in code it can score a tester through `scoring.GeneDropBackend`, a separately
   named backend that `make_backend` does not construct and that the simulate
   backend never falls back to. It exists because the gene drop keeps the

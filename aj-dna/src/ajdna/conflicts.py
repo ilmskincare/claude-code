@@ -24,6 +24,9 @@ class Category:
     FILE_PAIRING = "FILE_PAIRING"
     SEGMENT_DISAGREEMENT = "SEGMENT_DISAGREES_WITH_STATED_LONGEST"
     TRIANGULATION_CONTRADICTED = "PAIR_SHARES_WINDOW_WITH_SUBJECT_BUT_NOT_EACH_OTHER"
+    TOTAL_DISAGREEMENT = "TOTAL_DISAGREES_WITH_SEGMENT_SUM"
+    DUPLICATE_MATCH = "DUPLICATE_MATCH_ID"
+    X_ONLY = "X_ONLY_MATCH"
 
 
 CATEGORIES: tuple[str, ...] = (
@@ -35,6 +38,9 @@ CATEGORIES: tuple[str, ...] = (
     Category.PARENTAL_CONSANGUINITY,
     Category.FILE_PAIRING,
     Category.SEGMENT_DISAGREEMENT,
+    Category.TOTAL_DISAGREEMENT,
+    Category.DUPLICATE_MATCH,
+    Category.X_ONLY,
 )
 
 
@@ -81,6 +87,35 @@ class ConflictRegister:
 
     def unresolved_for(self, hypothesis_id: str) -> tuple[Conflict, ...]:
         return tuple(c for c in self.bearing_on(hypothesis_id) if not c.resolved)
+
+    def unresolved_for_testers(
+        self,
+        hypothesis_id: str,
+        tester_ids: Iterable[str],
+        match_scoped_categories: Iterable[str],
+    ) -> tuple[Conflict, ...]:
+        """``unresolved_for``, with a conflict about one match confined to that match.
+
+        A conflict registered with an empty ``bears_on`` bears on every
+        hypothesis. That is right for a contradiction in the data as a whole and
+        wrong for one about a single match: an orphan segment row for an id in
+        no match list, or X sharing on one paternal candidate, says nothing
+        about a hypothesis that names neither. A conflict whose category is in
+        ``match_scoped_categories`` (report.match_scoped_conflict_categories)
+        and which was not explicitly attached to a hypothesis therefore counts
+        only where its subject is one of the testers the hypothesis names. One
+        attached explicitly through ``bears_on`` always counts.
+        """
+        scoped = set(match_scoped_categories)
+        named = set(tester_ids)
+        out = []
+        for conflict in self.unresolved_for(hypothesis_id):
+            if not conflict.bears_on and conflict.category in scoped:
+                subjects = {part.strip() for part in conflict.subject.split(",")}
+                if not subjects & named:
+                    continue
+            out.append(conflict)
+        return tuple(out)
 
     def blocks_consistent(self, hypothesis_id: str) -> bool:
         return bool(self.unresolved_for(hypothesis_id))

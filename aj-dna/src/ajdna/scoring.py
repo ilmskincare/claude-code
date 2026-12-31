@@ -51,6 +51,18 @@ class NoteCode(str, Enum):
     SEGMENT_THRESHOLD_MISMATCH = "SEGMENT_THRESHOLD_MISMATCH"
     # Direction and exponent of the primary statistic.
     PENALTY = "PENALTY"
+    # A published row built on fewer than scoring.hard_bounds_min_n submissions:
+    # its minimum is the smallest of a handful, so a shortfall tail is held at
+    # the resolution limit 1 / (n + 1) instead of scoring a fatal 0.0.
+    SMALL_SAMPLE_BOUND = "SMALL_SAMPLE_BOUND"
+    # The observed total was rebuilt by the filter from segments at or above
+    # filter.min_segment_cm, and is scored against a table collected at the
+    # vendors' own, lower thresholds.
+    RETAINED_SEGMENT_TOTAL = "RETAINED_SEGMENT_TOTAL"
+    # The simulated longest segment runs systematically long for a close relative.
+    LONGEST_NOT_COMPARABLE = "LONGEST_NOT_COMPARABLE"
+    # The analytic expectation is the half-identical figure, not 2 x kinship.
+    ANALYTIC_HALF_IDENTICAL = "ANALYTIC_HALF_IDENTICAL"
 
 
 @dataclass(frozen=True)
@@ -101,6 +113,24 @@ class TesterScore:
     )
     # Every note on the row with its code. ``note`` is the same text joined.
     notes: tuple[RowNote, ...] = ()
+    # The one-sided tail probability of each statistic BEFORE the penalty
+    # exponent: a calibrated probability under the path model. The component is
+    # this raised to the exponent, which is a ranking weight and not a
+    # probability, so the verdict thresholds are applied to these (see
+    # ``_verdict``). A floored excess carries the floor here too.
+    tail_total: float | Missing = Missing(
+        Reason.NOT_COMPUTABLE, detail="not computed for this row"
+    )
+    tail_longest: float | Missing = Missing(
+        Reason.NOT_COMPUTABLE, detail="not computed for this row"
+    )
+    # ``score`` and ``score_excluding_excess`` recomputed from the tails.
+    tail_score: float | Missing = Missing(
+        Reason.NOT_COMPUTABLE, detail="not computed for this row"
+    )
+    tail_score_excluding_excess: float | Missing = Missing(
+        Reason.NOT_COMPUTABLE, detail="not computed for this row"
+    )
 
     @property
     def excess_floored(self) -> bool:
@@ -137,6 +167,11 @@ class HypothesisScore:
     expected_range: str
     conflicts: tuple[str, ...]
     sex_completeness: dict[str, Any]
+    # The likelihood recomputed from the unpenalised tails. This, not the
+    # penalised likelihood, is what the verdict thresholds are compared with.
+    tail_likelihood: float | Missing = Missing(
+        Reason.NOT_COMPUTABLE, detail="not recorded for this row"
+    )
 
 
 # --------------------------------------------------------------------------
@@ -345,13 +380,14 @@ class SimulateBackend(Backend):
                 backend_used=f"{self.name}->{fallback.backend_used}",
             )
 
-        values = sorted(outcome)  # pragma: no cover - needs Ped-sim installed
+        values = sorted(outcome)
         self.audit.external("pedsim", status="RAN", detail={"replicates": len(values)})
-        dist = Distribution(
-            minimum=values[0],
-            mean=math.fsum(values) / len(values),
-            maximum=values[-1],
-            n=len(values),
+        # The replicates are kept and the row is scored from them. Summarised to
+        # min/mean/max, the smallest and largest replicate became published
+        # bounds: a shortfall below the smallest of N replicates scored 0.0 and
+        # EXCLUDED, which docs/deviations.md says a sample extreme never does.
+        dist = _empirical(
+            values,
             label=label,
             kind="total_cm",
             source="Ped-sim (Caballero et al., PLoS Genetics 15(12):e1007979, 2019)",
@@ -620,6 +656,57 @@ def analytic_baseline(reference: ReferenceSet, config, audit: AuditLog) -> float
     return value
 
 
+def _resolution_limit(distribution: Distribution, config) -> float | None:
+    """``1 / (n + 1)`` for a published row too small for its minimum to be a bound.
+
+    A row's minimum is the smallest of ``n`` survey submissions. With nine
+    submissions about one genuine pair in ten falls below it, so treating it as
+    an absolute bound scores real relatives as impossible. ``n`` submissions
+    cannot show a tail to be smaller than ``1 / (n + 1)``, which is the same
+    resolution limit an empirical distribution uses. Rows with at least
+    ``scoring.hard_bounds_min_n`` submissions, and rows with no ``n`` at all
+    (interpolated or blended), keep their published minimum as a bound.
+    """
+    if not distribution.hard_bounds:
+        return None
+    n = distribution.n
+    if n is None or is_missing(n):
+        return None
+    if int(n) >= config.int_("scoring.hard_bounds_min_n"):
+        return None
+    return 1.0 / (int(n) + 1)
+
+
+def _component_and_tail(
+    distribution: Distribution,
+    observed: float,
+    config,
+) -> tuple[float, float, str, float, bool, float, bool]:
+    """``_component`` plus ``(tail, small_sample)``: the tail before the exponent."""
+    pct = distribution.percentile(observed)
+    above = config.float_("scoring.penalty_predicted_above_observed")
+    below = config.float_("scoring.penalty_predicted_below_observed")
+    if observed < distribution.mean:
+        tail = distribution.lower_tail(observed)
+        limit = _resolution_limit(distribution, config)
+        small = limit is not None and tail < limit
+        if small:
+            tail = limit
+        component = tail ** above if tail > 0 else 0.0
+        return pct, component, "PREDICTED_ABOVE_OBSERVED", above, False, tail, small
+    tail = distribution.upper_tail(observed)
+    direction = "PREDICTED_BELOW_OBSERVED"
+    floor = _oversharing_floor(config)
+    if distribution.hard_bounds:
+        if tail > 0:
+            return pct, tail ** below, direction, below, False, tail, False
+        return pct, floor, direction, below, True, floor, False
+    component = tail ** below
+    if component < floor:
+        return pct, floor, direction, below, True, floor, False
+    return pct, component, direction, below, False, tail, False
+
+
 def _component(
     distribution: Distribution,
     observed: float,
@@ -639,7 +726,10 @@ def _component(
 
     * SHORTFALL, at or below the published minimum: the component is 0.0. It is
       not nudged to a small positive number. Endogamy adds sharing, so nothing
-      explains too little of it.
+      explains too little of it. The exception is a row built on fewer than
+      ``scoring.hard_bounds_min_n`` submissions, whose minimum is the smallest
+      of a handful and not a bound: there the tail is never below the
+      resolution limit ``1 / (n + 1)`` (see ``_resolution_limit``).
     * EXCESS, at or beyond the published maximum: the component is
       ``scoring.oversharing_component_floor`` and ``floored`` is True.
       Background relatedness and undiscovered paths only add sharing (spec 6.2,
@@ -653,24 +743,19 @@ def _component(
     component is ``max(tail ** penalty, floor)`` over the whole excess side, so
     neither depends on where the sample extreme happened to fall.
     """
-    pct = distribution.percentile(observed)
-    above = config.float_("scoring.penalty_predicted_above_observed")
-    below = config.float_("scoring.penalty_predicted_below_observed")
-    if observed < distribution.mean:
-        tail = distribution.lower_tail(observed)
-        component = tail ** above if tail > 0 else 0.0
-        return pct, component, "PREDICTED_ABOVE_OBSERVED", above, False
-    tail = distribution.upper_tail(observed)
-    direction = "PREDICTED_BELOW_OBSERVED"
-    if distribution.hard_bounds:
-        if tail > 0:
-            return pct, tail ** below, direction, below, False
-        return pct, _oversharing_floor(config), direction, below, True
-    floor = _oversharing_floor(config)
-    component = tail ** below
-    if component < floor:
-        return pct, floor, direction, below, True
-    return pct, component, direction, below, False
+    return _component_and_tail(distribution, observed, config)[:5]
+
+
+def _at_mean_tail(distribution: Distribution, config) -> float:
+    """The unpenalised tail this statistic has observed exactly at the mean."""
+    return _component_and_tail(distribution, distribution.mean, config)[5]
+
+
+def _tail_set_aside(distribution: Distribution, tail: float, direction: str, config) -> float:
+    """``_excess_set_aside`` for the unpenalised tail."""
+    if direction != "PREDICTED_BELOW_OBSERVED":
+        return tail
+    return max(tail, _at_mean_tail(distribution, config))
 
 
 def _at_mean_component(distribution: Distribution, config) -> float:
@@ -733,11 +818,20 @@ def _combine(
     floored_total: bool,
     floored_longest: bool,
     config,
+    tail_total: float | None = None,
+    tail_longest: float | None = None,
 ) -> tuple[float, float | None]:
     """Combine the two components into a tester score.
 
     Returns ``(score, vetoing_component)``; the second is None unless the veto
     fired. A component flagged ``floored_*`` is never the one that vetoes.
+
+    ``scoring.component_veto`` is a TAIL PROBABILITY and is compared with each
+    statistic's tail before the penalty exponent (``tail_*``; the components
+    themselves where none is given). Compared with the penalised component it
+    vetoed any shortfall in the lowest ``veto ** (1 / exponent)`` of its own
+    distribution: 27 per cent with the shipped 0.02 and exponent 3, which is
+    the rate at which a TRUE hypothesis was being excluded.
     """
     w_longest = config.float_("scoring.weight_longest_cm")
     w_total = config.float_("scoring.weight_total_cm")
@@ -760,11 +854,17 @@ def _combine(
     # the floor and the veto are configured to.
     veto = config.float_("scoring.component_veto")
     candidates = [
-        c for c, floored in ((comp_total, floored_total), (comp_longest, floored_longest))
+        (tail, comp)
+        for tail, comp, floored in (
+            (comp_total if tail_total is None else tail_total, comp_total, floored_total),
+            (comp_longest if tail_longest is None else tail_longest, comp_longest, floored_longest),
+        )
         if not floored
     ]
-    if candidates and min(candidates) < veto:
-        return min(candidates), min(candidates)
+    if candidates:
+        tail, comp = min(candidates)
+        if tail < veto:
+            return comp, comp
     return score, None
 
 
@@ -814,6 +914,78 @@ def _zero_note(statistic: str, distribution: Distribution) -> RowNote | None:
     )
 
 
+def _longest_caveat(result: BackendResult, paths: Sequence[DescentPath], config) -> str:
+    """Close relatives: the simulated longest segment is longer than a match list's.
+
+    Applies to a backend that simulated segments itself (the gene drop). It has
+    whole, uninterrupted chromosomes of up to 286 cM. A match list breaks a
+    long segment at coverage gaps and uses a somewhat shorter map, so for a
+    close relative its longest segment is shorter than the simulated one: the
+    survey mean is 16 cM under the simulated mean for parent and child, 12 for
+    full siblings, 11 for an aunt or uncle, 6 for a first cousin, although
+    background sharing can only lengthen a segment. From second cousins outward
+    the sign is right. An observed longest segment therefore reads as a low
+    percentile for a close relationship even when the relationship is right;
+    the row is scored and says so.
+    """
+    if result.simulated_min_segment_cm is None:
+        return ""
+    limit = config.float_("genedrop.longest_comparable_max_coefficient")
+    coefficient = sum(p.coefficient for p in paths)
+    if coefficient <= limit:
+        return ""
+    return (
+        f"the path coefficient {coefficient:.6g} is above "
+        f"genedrop.longest_comparable_max_coefficient={limit:g} (closer than second "
+        f"cousins): the gene drop simulates whole uninterrupted chromosomes, so its "
+        f"longest segment runs systematically longer than a match list reports for a "
+        f"close relative, and the observed longest segment will read as a low "
+        f"percentile even where the relationship is right. Totals are unaffected"
+    )
+
+
+def _small_sample_note(
+    statistic: str, observed: float, distribution: Distribution, config
+) -> RowNote:
+    return RowNote(
+        NoteCode.SMALL_SAMPLE_BOUND,
+        f"observed {statistic} {observed:g} cM is at or near the published minimum "
+        f"{distribution.minimum:g} cM for {distribution.label or 'the path model'}, a row "
+        f"built on {distribution.n} submissions (fewer than scoring.hard_bounds_min_n="
+        f"{config.int_('scoring.hard_bounds_min_n')}); the smallest of so few is not a "
+        f"bound, so the tail is held at the resolution limit 1/(n+1) = "
+        f"{1.0 / (int(distribution.n) + 1):.4g} rather than scored below it",
+    )
+
+
+def _analytic_fraction(paths: Sequence[DescentPath]) -> tuple[float, RowNote | None]:
+    """The genome fraction of the spec 6.1 analytic expectation, and a note if adjusted.
+
+    The sum of path coefficients is 2 x kinship: the RELATEDNESS scale, on which
+    a stretch identical on both copies counts twice. A match list reports the
+    half-identical total, which counts it once. The two agree for every pair
+    that cannot be identical on both copies. Full siblings are the one
+    single-path relationship that can: a quarter of the genome is identical on
+    both copies, so the half-identical expectation is 0.75 of one copy, i.e.
+    0.375 of the two-copy genome, not 0.5 (2,550 cM, not 3,400, on 6,800).
+    """
+    fraction = sum(p.coefficient for p in paths)
+    if (
+        len(paths) == 1
+        and not paths[0].half
+        and paths[0].subject_generations == 1
+        and paths[0].match_generations == 1
+    ):
+        return 0.375, RowNote(
+            NoteCode.ANALYTIC_HALF_IDENTICAL,
+            "analytic_expected_cm is the half-identical expectation for full siblings, "
+            "0.375 x genome.total_cm plus the baseline: the path coefficient 0.5 counts "
+            "the quarter of the genome identical on both copies twice, which a match "
+            "list does not",
+        )
+    return fraction, None
+
+
 def score_tester(
     match: Match,
     paths: Sequence[DescentPath],
@@ -832,9 +1004,8 @@ def score_tester(
     # Spec 6.1, the analytic expectation. Reported for comparison; it is not the
     # figure scored against under the table backend, whose empirical
     # distribution already contains endogamic sharing.
-    analytic = (
-        sum(p.coefficient for p in paths) * config.float_("genome.total_cm") + endogamy_baseline
-    )
+    analytic_fraction, analytic_note = _analytic_fraction(paths)
+    analytic = analytic_fraction * config.float_("genome.total_cm") + endogamy_baseline
 
     result = backend.distributions(
         paths, label=f"{hypothesis_id}_{match.match_id}", tester_id=match.match_id
@@ -875,6 +1046,23 @@ def score_tester(
         )
 
     notes: list[RowNote] = []
+    if analytic_note is not None:
+        notes.append(analytic_note)
+    used = match.total_cm_used
+    if (
+        total_dist.hard_bounds
+        and isinstance(used, str)
+        and used.startswith("retained_segments_min_")
+    ):
+        notes.append(
+            RowNote(
+                NoteCode.RETAINED_SEGMENT_TOTAL,
+                f"the observed total {match.total_cm:g} cM is the sum of the segments the "
+                f"filter retained ({used}); the published distribution it is scored "
+                f"against was collected at the vendors' own, lower segment thresholds, "
+                f"so the observed figure can only read low against it",
+            )
+        )
     zero_total = _zero_note("total", total_dist)
     if zero_total is not None:
         notes.append(zero_total)
@@ -907,11 +1095,16 @@ def score_tester(
             },
         )
         return unscored(why, "total lower tail inside the zero mass", notes)
-    pct_total, comp_total, direction_total, penalty, floored_total = _component(
-        total_dist, match.total_cm, config
-    )
+    (
+        pct_total, comp_total, direction_total, penalty, floored_total, tail_total, small_total,
+    ) = _component_and_tail(total_dist, match.total_cm, config)
     if floored_total:
         notes.append(_floor_note("total", match.total_cm, total_dist, config))
+    if small_total:
+        notes.append(_small_sample_note("total", match.total_cm, total_dist, config))
+    tail_longest: float | Missing = Missing(
+        Reason.NOT_COMPUTABLE, detail="longest segment not scored on this row"
+    )
     direction_longest = "BLANK"
     floored_longest = False
 
@@ -959,6 +1152,10 @@ def score_tester(
         score_excluding_excess = (
             _excess_set_aside(total_dist, comp_total, direction_total, config) * degraded
         )
+        tail_score = tail_total * degraded
+        tail_score_excluding_excess = (
+            _tail_set_aside(total_dist, tail_total, direction_total, config) * degraded
+        )
         notes.append(
             RowNote(
                 NoteCode.PRIMARY_STATISTIC_BLANK,
@@ -969,10 +1166,18 @@ def score_tester(
             )
         )
     else:
-        pct_longest, comp_longest_value, direction_longest, penalty_l, floored_longest = (
-            _component(longest_dist, float(match.longest_segment_cm), config)
-        )
+        (
+            pct_longest, comp_longest_value, direction_longest, penalty_l, floored_longest,
+            tail_longest_value, small_longest,
+        ) = _component_and_tail(longest_dist, float(match.longest_segment_cm), config)
         comp_longest = comp_longest_value
+        tail_longest = tail_longest_value
+        if small_longest:
+            notes.append(
+                _small_sample_note(
+                    "longest segment", float(match.longest_segment_cm), longest_dist, config
+                )
+            )
         if floored_longest:
             notes.append(
                 _floor_note(
@@ -982,6 +1187,20 @@ def score_tester(
         score, vetoed_by = _combine(
             comp_total, comp_longest_value,
             floored_total=floored_total, floored_longest=floored_longest, config=config,
+            tail_total=tail_total, tail_longest=tail_longest_value,
+        )
+        # The same two combinations from the tails before the penalty exponent:
+        # what the verdict thresholds are compared with.
+        tail_score, _ = _combine(
+            tail_total, tail_longest_value,
+            floored_total=floored_total, floored_longest=floored_longest, config=config,
+        )
+        tail_score_excluding_excess, _ = _combine(
+            _tail_set_aside(total_dist, tail_total, direction_total, config),
+            _tail_set_aside(longest_dist, tail_longest_value, direction_longest, config),
+            floored_total=direction_total == "PREDICTED_BELOW_OBSERVED",
+            floored_longest=direction_longest == "PREDICTED_BELOW_OBSERVED",
+            config=config,
         )
         # The same row with every excess set aside. An excess-side component
         # is flagged so it cannot veto here either: what is left is what the
@@ -992,12 +1211,16 @@ def score_tester(
             floored_total=direction_total == "PREDICTED_BELOW_OBSERVED",
             floored_longest=direction_longest == "PREDICTED_BELOW_OBSERVED",
             config=config,
+            tail_total=_tail_set_aside(total_dist, tail_total, direction_total, config),
+            tail_longest=_tail_set_aside(
+                longest_dist, tail_longest_value, direction_longest, config
+            ),
         )
         if vetoed_by is not None:
             notes.append(
                 RowNote(
                     NoteCode.COMPONENT_VETO,
-                    f"component {vetoed_by:.4g} is below scoring.component_veto="
+                    f"component {vetoed_by:.4g} has a tail below scoring.component_veto="
                     f"{config.float_('scoring.component_veto')}, so it "
                     f"stands alone rather than being averaged with the other statistic: "
                     f"one observation the path model cannot produce is not offset by "
@@ -1010,6 +1233,9 @@ def score_tester(
                 f"longest direction {direction_longest}, penalty exponent {penalty_l:g}",
             )
         )
+        caveat = _longest_caveat(result, paths, config)
+        if caveat:
+            notes.append(RowNote(NoteCode.LONGEST_NOT_COMPARABLE, caveat))
 
     # A backend that simulated segments itself counted them above its own length.
     # The observed figure was reported above the platform's. Both are written
@@ -1086,6 +1312,12 @@ def score_tester(
             "share_zero_total": _share_zero(total_dist),
             "share_zero_longest": _share_zero(longest_dist),
             "score_excluding_excess": round(score_excluding_excess, 6),
+            "tail_total": round(tail_total, 6),
+            "tail_longest": (
+                round(tail_longest, 6) if not is_missing(tail_longest) else "BLANK"
+            ),
+            "tail_score": round(tail_score, 6),
+            "tail_score_excluding_excess": round(tail_score_excluding_excess, 6),
             "notes": [n.code.value for n in notes],
             **threshold_detail,
             "score": round(score, 6) if not is_missing(score) else "BLANK",
@@ -1124,6 +1356,10 @@ def score_tester(
         excess_floored_longest=floored_longest,
         score_excluding_excess=score_excluding_excess,
         notes=tuple(notes),
+        tail_total=tail_total,
+        tail_longest=tail_longest,
+        tail_score=tail_score,
+        tail_score_excluding_excess=tail_score_excluding_excess,
     )
 
 
@@ -1234,6 +1470,9 @@ def score_hypothesis(
     unscored_rows = [
         f"{t.tester_id}: {t.score.detail}" for t in tester_scores if is_missing(t.score)
     ]
+    tail_likelihood: float | Missing = Missing(
+        Reason.NOT_COMPUTABLE, detail="no tester produced a score"
+    )
     if not usable:
         likelihood: float | Missing = Missing(
             Reason.NOT_COMPUTABLE,
@@ -1271,16 +1510,52 @@ def score_hypothesis(
             likelihood_excluding_excess = math.exp(
                 sum(t.weight * math.log(float(v)) for t, v in zip(usable, sans)) / weight_sum
             )
+
+        def pooled(values: Sequence[float]) -> float:
+            if any(float(v) <= 0.0 for v in values):
+                return 0.0
+            return math.exp(
+                sum(t.weight * math.log(float(v)) for t, v in zip(usable, values)) / weight_sum
+            )
+
+        # The verdict is decided on the tails before the penalty exponent, which
+        # are probabilities under the path model; the penalised likelihood above
+        # ranks the hypotheses (see ``_verdict``).
+        tail_likelihood = pooled(
+            [t.score if is_missing(t.tail_score) else t.tail_score for t in usable]
+        )
+        tail_likelihood_excluding_excess = pooled(
+            [
+                (t.score if is_missing(t.score_excluding_excess) else t.score_excluding_excess)
+                if is_missing(t.tail_score_excluding_excess)
+                else t.tail_score_excluding_excess
+                for t in usable
+            ]
+        )
         verdict, reason = _verdict(
-            likelihood, usable, config, likelihood_excluding_excess=likelihood_excluding_excess
+            likelihood, usable, config, likelihood_excluding_excess=likelihood_excluding_excess,
+            tail_likelihood=tail_likelihood,
+            tail_likelihood_excluding_excess=tail_likelihood_excluding_excess,
         )
 
-    conflicts = register.unresolved_for(hypothesis.hypothesis_id)
+    # A conflict about one match bears on the hypotheses that name that match,
+    # not on every hypothesis in the file (report.match_scoped_conflict_categories).
+    named = {p.tester_id for p in hypothesis.predictions}
+    for p in hypothesis.predictions:
+        named.update(p.between or ())
+    conflicts = register.unresolved_for_testers(
+        hypothesis.hypothesis_id,
+        named,
+        tuple(config.get("report.match_scoped_conflict_categories")),
+    )
     if conflicts and config.bool_("report.conflict_blocks_consistent"):
-        capped, note = register.cap_verdict(hypothesis.hypothesis_id, verdict)
-        if note:
-            verdict = capped
-            reason = f"{reason} {note}".strip()
+        if verdict is Verdict.CONSISTENT:
+            categories = ", ".join(sorted({c.category for c in conflicts}))
+            verdict = Verdict.STRAINED
+            reason = (
+                f"{reason} capped from CONSISTENT: {len(conflicts)} unresolved conflict(s) "
+                f"[{categories}] (spec 8.3)"
+            ).strip()
 
     ranges = []
     for t in usable:
@@ -1303,6 +1578,7 @@ def score_hypothesis(
         expected_range="; ".join(ranges) if ranges else "BLANK",
         conflicts=tuple(f"{c.category}:{c.subject}" for c in conflicts),
         sex_completeness=hypothesis.sex_completeness(),
+        tail_likelihood=tail_likelihood,
     )
 
 
@@ -1312,9 +1588,30 @@ def _verdict(
     config,
     *,
     likelihood_excluding_excess: float | None = None,
+    tail_likelihood: float | None = None,
+    tail_likelihood_excluding_excess: float | None = None,
 ) -> tuple[Verdict, str]:
+    """The verdict and its reason.
+
+    The two thresholds are TAIL PROBABILITIES and are compared with
+    ``tail_likelihood``: the likelihood recomputed from each statistic's tail
+    before the penalty exponent. The penalised ``likelihood`` ranks hypotheses
+    against one another; it is not a probability, and comparing it with a
+    probability threshold made the verdict depend on the exponent. With the
+    shipped exponent 3 a shortfall anywhere in the lowest 27 per cent of its
+    own distribution was EXCLUDED (0.271 ** 3 = 0.02) and no observation below
+    the mean could read CONSISTENT (0.5 ** 3 = 0.125, under 0.20), so a TRUE
+    hypothesis was excluded a quarter to a half of the time. On the tail scale
+    a true hypothesis is excluded on a shortfall about
+    ``verdict_excluded_max_likelihood`` of the time per statistic.
+
+    The asymmetry of spec 6.5 item 5 is untouched in the verdict as well as in
+    the ranking: a shortfall can exclude and an excess never does.
+    """
     consistent_min = config.float_("scoring.verdict_consistent_min_likelihood")
     excluded_max = config.float_("scoring.verdict_excluded_max_likelihood")
+    if tail_likelihood is None:
+        tail_likelihood = likelihood
     outside = [
         t
         for t in testers
@@ -1340,30 +1637,41 @@ def _verdict(
     scored = [t for t in testers if not is_missing(t.expected_total)]
     if likelihood_excluding_excess is None:
         likelihood_excluding_excess = likelihood
-    if likelihood <= excluded_max:
-        if lifted and likelihood_excluding_excess > excluded_max:
+    if tail_likelihood_excluding_excess is None:
+        tail_likelihood_excluding_excess = likelihood_excluding_excess
+    # Where the penalty changed nothing the two figures are the same number and
+    # the reason reads as it always did; where it did, both are printed.
+    penalised = abs(tail_likelihood - likelihood) > 1e-12
+    figure = (
+        f"tail likelihood {tail_likelihood:.4g} (likelihood {likelihood:.4g} after the "
+        f"asymmetric penalty, which ranks and does not decide the verdict)"
+        if penalised
+        else f"likelihood {likelihood:.4g}"
+    )
+    if tail_likelihood <= excluded_max:
+        if lifted and tail_likelihood_excluding_excess > excluded_max:
             # Excluded only because of an excess: put those statistics on the
             # mean instead and the hypothesis is not excluded. Spec 6.2 forbids
             # rejecting on that ground alone, whatever the floor and veto are.
             cap = _oversharing_cap(config)
             return (
                 cap,
-                f"likelihood {likelihood:.4g} is at or below the exclusion threshold "
+                f"{figure} is at or below the exclusion threshold "
                 f"{excluded_max:g} only because {_names(lifted)} {_excess_phrase(lifted)}; "
                 f"with that excess set aside (the statistic taken at its mean) it is "
-                f"{likelihood_excluding_excess:.4g}. A hypothesis is not rejected merely "
+                f"{tail_likelihood_excluding_excess:.4g}. A hypothesis is not rejected merely "
                 f"because observed sharing exceeds expectation (spec 6.2), so the verdict "
                 f"is {cap.value} (scoring.oversharing_verdict_cap), not EXCLUDED.",
             )
         detail = (
-            f"likelihood {likelihood:.4g} at or below the exclusion threshold "
+            f"{figure} at or below the exclusion threshold "
             f"{excluded_max:g}."
         )
-        if over and likelihood_excluding_excess > likelihood:
+        if over and tail_likelihood_excluding_excess > tail_likelihood:
             detail += (
                 f" The excess of {_names(over)} is not the cause: with it set aside "
                 f"(the statistic taken at its mean) the likelihood is "
-                f"{likelihood_excluding_excess:.4g}, still at or below the threshold."
+                f"{tail_likelihood_excluding_excess:.4g}, still at or below the threshold."
             )
         if outside:
             detail += (
@@ -1371,12 +1679,12 @@ def _verdict(
                 f"{_range_word(outside)} range for the path model assumed."
             )
         return Verdict.EXCLUDED, detail
-    if likelihood >= consistent_min:
+    if tail_likelihood >= consistent_min:
         if floored:
             cap = _oversharing_cap(config)
             return (
                 cap,
-                f"likelihood {likelihood:.4g} is at or above {consistent_min:g}, but "
+                f"{figure} is at or above {consistent_min:g}, but "
                 f"{_names(floored)} {_excess_phrase(floored)} for the "
                 f"path model assumed, and that component is a configured floor "
                 f"(scoring.oversharing_component_floor), not a measured tail. An excess "
@@ -1385,14 +1693,43 @@ def _verdict(
             )
         return (
             Verdict.CONSISTENT,
-            f"likelihood {likelihood:.4g} at or above {consistent_min:g} with every "
+            f"{figure} at or above {consistent_min:g} with every "
             f"observation inside the {_range_word(scored)} range for the path model assumed.",
         )
-    return (
-        Verdict.STRAINED,
-        f"likelihood {likelihood:.4g} between {excluded_max:g} and {consistent_min:g}: "
+    reason = (
+        f"{figure} between {excluded_max:g} and {consistent_min:g}: "
         f"the path model is not excluded but requires sharing toward the edge of the "
-        f"{_range_word(scored)} distribution.",
+        f"{_range_word(scored)} distribution."
+    )
+    if floored:
+        # Without this the sentence above reads as an in-range observation near an
+        # edge, when the tester is in fact beyond the published maximum.
+        reason += " " + " ".join(_floored_sentence(t) for t in floored)
+    return Verdict.STRAINED, reason
+
+
+def _floored_sentence(tester: TesterScore) -> str:
+    """Which observation of ``tester`` was floored, and against what."""
+    parts = []
+    for flag, name, observed, distribution in (
+        (tester.excess_floored_total, "total", tester.observed_total_cm, tester.expected_total),
+        (
+            tester.excess_floored_longest, "longest segment", tester.observed_longest_cm,
+            tester.expected_longest,
+        ),
+    ):
+        if not flag or is_missing(distribution) or is_missing(observed):
+            continue
+        bound = (
+            f"at or beyond the published maximum {distribution.maximum:g} cM"
+            if distribution.hard_bounds
+            else f"above all but a floor-sized fraction of the simulated replicates "
+            f"(largest {distribution.maximum:g} cM, a sample extreme)"
+        )
+        parts.append(f"observed {name} {float(observed):g} cM is {bound}")
+    return (
+        f"{tester.tester_id}: {'; '.join(parts)}; that component is the configured "
+        f"oversharing floor, not a measured tail."
     )
 
 

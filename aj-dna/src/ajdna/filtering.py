@@ -35,9 +35,19 @@ def derive(match: Match, config) -> Match:
         )
 
     fir_segments = [s for s in match.segments if s.is_fir]
-    if match.segments:
-        fir_count: int | Missing = len(fir_segments)
-        fir_total: float | Missing = sum(s.cm for s in fir_segments)
+    if match.segments and not any(s.fir_reported for s in match.segments):
+        # The segment file has no FIR column. A zero here would be a measurement
+        # nobody made: this platform's export does not say which regions are
+        # fully identical, so the count is absent, not nought.
+        lacks = Missing(
+            Reason.PLATFORM_LACKS_FIELD,
+            detail="the segment file reports no fully-identical-region column",
+        )
+        fir_count: int | Missing = lacks
+        fir_total: float | Missing = lacks
+    elif match.segments:
+        fir_count = len(fir_segments)
+        fir_total = sum(s.cm for s in fir_segments)
     else:
         fir_count = Missing(Reason.NOT_SUPPLIED, detail="no segment-level data for this match")
         fir_total = Missing(Reason.NOT_SUPPLIED, detail="no segment-level data for this match")
@@ -132,10 +142,30 @@ def apply_filter(
     out: list[Match] = []
 
     recomputed = kept_ingested = 0
+    tolerance = config.float_("ingest.total_segment_sum_tolerance_fraction")
     for match in dataset.matches:
-        screened, basis = _screen(match, min_segment, complete)
+        disagreement = _total_disagreement(match, tolerance)
+        if disagreement is not None:
+            register.add(Category.TOTAL_DISAGREEMENT, match.match_id, disagreement, stage="filter")
+        screened, basis = _screen(
+            match, min_segment, complete, keep_ingested_because=disagreement
+        )
         derived = derive(screened, config)
-        band = band_of(derived, config)
+        x_only = _x_only(match)
+        if x_only is not None:
+            # Nothing autosomal: the figures on this row are X sharing. It is not
+            # banded on them and it is not scored.
+            band = Band.NOISE
+            derived = replace(derived, total_cm_used="x_only_no_autosomal_sharing")
+            register.add(Category.X_ONLY, match.match_id, x_only, stage="filter")
+            audit.rejection(
+                match.match_id,
+                reason=f"X_ONLY: {x_only}",
+                path_model="not scored; no path model assumed",
+                stage="filter",
+            )
+        else:
+            band = band_of(derived, config)
         derived = replace(derived, confidence_band=band)
         out.append(derived)
         if basis["basis"] == "retained_segments":
@@ -146,7 +176,9 @@ def apply_filter(
 
         _flag_fir(derived, config, audit, register)
 
-        if band is Band.NOISE:
+        if x_only is not None:
+            background.append(derived)
+        elif band is Band.NOISE:
             background.append(derived)
             audit.rejection(
                 derived.match_id,
@@ -184,7 +216,56 @@ def _figures(match: Match) -> dict:
     }
 
 
-def _screen(match: Match, min_segment: float, complete: bool) -> tuple[Match, dict]:
+def _x_only(match: Match) -> str | None:
+    """Why ``match`` is X-only, or None where it is not (or cannot be shown to be).
+
+    A match whose every supplied segment is on the X, and whose stated total is
+    no more than its X sharing, shares nothing autosomal that anyone measured.
+    Its total and longest segment are X figures: banded on them it read
+    RELIABLE at 80 cM and was scored against autosomal distributions. Where the
+    stated total exceeds the X figure the segment file may simply be partial,
+    so nothing is concluded.
+    """
+    if not match.segments or match.autosomal_segments:
+        return None
+    if is_missing(match.x_cm) or float(match.x_cm) < match.total_cm:
+        return None
+    return (
+        f"every segment supplied for this match is on the X chromosome and its stated "
+        f"total {match.total_cm:g} cM is no more than its X sharing "
+        f"{float(match.x_cm):g} cM, so it has no measured autosomal sharing. It is set "
+        f"aside: not banded on X figures and not scored."
+    )
+
+
+def _total_disagreement(match: Match, tolerance: float) -> str | None:
+    """Why the stated total contradicts the segments supplied, or None.
+
+    Checked only where the segment count agrees with the platform's, which is
+    the case in which the filter would otherwise REPLACE the stated total with
+    the sum of the segments: a row stating 250 cM in one segment, beside one
+    45 cM segment, became a 45 cM match with nothing registered.
+    """
+    supplied = match.autosomal_segments
+    if not supplied or is_missing(match.segment_count):
+        return None
+    if int(match.segment_count) != len(supplied):
+        return None
+    total = sum(s.cm for s in supplied)
+    if abs(match.total_cm - total) <= tolerance * max(match.total_cm, total):
+        return None
+    return (
+        f"stated total {match.total_cm:g} cM in {int(match.segment_count)} segment(s), but "
+        f"the {len(supplied)} autosomal segment(s) supplied sum to {total:g} cM, a "
+        f"difference beyond ingest.total_segment_sum_tolerance_fraction={tolerance:g}. The two "
+        f"cannot both describe this match; the stated figures are kept and are not "
+        f"replaced by the segment sum."
+    )
+
+
+def _screen(
+    match: Match, min_segment: float, complete: bool, *, keep_ingested_because: str | None = None
+) -> tuple[Match, dict]:
     """Drop segments under the threshold and bring the match's figures into line.
 
     The figures a match is banded and scored on have to describe the segments
@@ -212,6 +293,17 @@ def _screen(match: Match, min_segment: float, complete: bool) -> tuple[Match, di
             "used": before,
         }
     counted = (not is_missing(match.segment_count)) and int(match.segment_count) == supplied
+    if keep_ingested_because is not None:
+        return screened, {
+            "basis": "ingested",
+            "reason": Reason.NOT_COMPUTABLE.value,
+            "detail": (
+                f"{keep_ingested_because} Segment rows screened, ingested figures kept, "
+                f"unscreened; registered as a conflict"
+            ),
+            "ingested": before,
+            "used": before,
+        }
     if not (complete or counted):
         return screened, {
             "basis": "ingested",

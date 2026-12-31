@@ -49,6 +49,7 @@ def _enc(value: Any) -> Any:
             "cm": value.cm,
             "snp_count": _enc(value.snp_count),
             "is_fir": value.is_fir,
+            "fir_reported": value.fir_reported,
         }
     if isinstance(value, Provenance):
         return {
@@ -117,6 +118,7 @@ def match_from_json(d: dict[str, Any]) -> Match:
                 cm=s["cm"],
                 snp_count=_dec_scalar(s["snp_count"]),
                 is_fir=s["is_fir"],
+                fir_reported=s.get("fir_reported", True),
             )
             for s in d["segments"]
         ),
@@ -260,7 +262,11 @@ def checkpoint_path(work_dir: Path, stage: str) -> Path:
 def save(dataset: Dataset, work_dir: Path, stage: str) -> Path:
     work_dir.mkdir(parents=True, exist_ok=True)
     path = checkpoint_path(work_dir, stage)
-    path.write_text(json.dumps(dataset.to_json(), indent=1, default=str), encoding="utf-8")
+    # allow_nan=False: NaN and Infinity are not JSON, and a checkpoint holding one
+    # is a non-finite figure that got past ingest. Fail here rather than hand it on.
+    path.write_text(
+        json.dumps(dataset.to_json(), indent=1, default=str, allow_nan=False), encoding="utf-8"
+    )
     return path
 
 

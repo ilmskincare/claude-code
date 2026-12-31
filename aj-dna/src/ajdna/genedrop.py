@@ -120,6 +120,12 @@ def _pair_ibd(
     """Half-identical total and longest segment on one chromosome.
 
     A stretch identical on both copies is counted once, as match lists do.
+    That is a convention with a consequence for full siblings and double
+    cousins: the full-sibling total here is 0.75 of the map (about 2,650 cM on
+    3,536), comparable with a vendor total that counts a fully identical region
+    once, and NOT with one that counts it twice (which reads about 3,540 cM for
+    the same pair). For every pair that cannot be identical on both copies the
+    two conventions give the same figure.
     """
     intervals: list[tuple[float, float]] = []
     for a in one:

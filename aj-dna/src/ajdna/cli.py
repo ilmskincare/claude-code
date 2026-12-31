@@ -8,7 +8,10 @@ engine refuses and why (spec 6.4).
 from __future__ import annotations
 
 import argparse
+import dataclasses
+import hashlib
 import json
+import math
 import sys
 from pathlib import Path
 from typing import Any, Sequence
@@ -22,8 +25,8 @@ from .config import Config, default_config_path
 from .conflicts import ConflictRegister
 from .filtering import apply_filter
 from .genedrop import simulate_from_config
-from .hypothesis import load_hypotheses
-from .ingest import FilePairingError, ingest_directory
+from .hypothesis import HypothesisError, load_hypotheses
+from .ingest import FilePairingError, IngestError, ingest_directory
 from .litvak import LitvakModule, SearchState
 from .missing import Missing, Reason, is_missing, reason_of, render
 from .normalise import CrossPlatformPooling, normalise
@@ -42,7 +45,8 @@ from .report import (
     write_ydna_report,
 )
 from .scoring import analytic_baseline, make_backend, rank, score_hypothesis
-from .store import Dataset, load, save
+from .parsers import FormatError
+from .store import Dataset, checkpoint_path, load, save
 from .types import Band, ClusterStatus, Conflict, Side
 from .ydna import (
     bigy_assessment,
@@ -133,8 +137,114 @@ def _audit_for(config: Config) -> AuditLog:
     return AuditLog(path=config.out_dir() / "audit.log").open()
 
 
-def _finish(dataset: Dataset, register: ConflictRegister, config: Config, stage: str, audit: AuditLog) -> Path:
+class InputError(ValueError):
+    """Something the user supplied cannot be read or used. Reported in one line."""
+
+
+class StaleCheckpoint(InputError):
+    """A checkpoint was built from an earlier version of the stage before it."""
+
+
+def _sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _load_stage(config: Config, stage: str, audit: AuditLog | None = None) -> Dataset:
+    """Load a stage's checkpoint, refusing one whose own input has since changed.
+
+    Each checkpoint records the stage it was built from and that file's SHA-256
+    (``meta.checkpoint``, written by ``_finish``). Before a stage reads its
+    predecessor the whole chain behind it is checked: if any checkpoint on it
+    no longer matches the hash its successor recorded, an earlier stage was
+    re-run without the ones after it, and everything downstream describes data
+    that is no longer the input. Re-running ``ingest`` on changed files and
+    then ``score`` used to score the old figures and exit 0.
+
+    A checkpoint with no record (written before this check, or by hand) cannot
+    be verified and is read as it is.
+    """
+    dataset = load(config.work_dir(), stage)
+    current, record = stage, dataset.meta.get("checkpoint")
+    while isinstance(record, dict) and record.get("stage") == current:
+        upstream = record.get("upstream_stage")
+        if not upstream:
+            break
+        upstream_path = checkpoint_path(config.work_dir(), upstream)
+        if not upstream_path.is_file():
+            raise StaleCheckpoint(
+                f"the {current} checkpoint was built from the {upstream} checkpoint, which "
+                f"is no longer there. Re-run {upstream} and every stage after it."
+            )
+        if _sha256(upstream_path) != record.get("upstream_sha256"):
+            if audit is not None:
+                audit.record("stale_checkpoint", stage=current, upstream=upstream)
+                audit.close()
+            raise StaleCheckpoint(
+                f"the {current} checkpoint is stale: the {upstream} checkpoint it was built "
+                f"from has been rewritten since. Re-run every stage after {upstream} "
+                f"(starting with {current}) before {stage} is used, or the result "
+                f"describes data that is no longer the input."
+            )
+        current = upstream
+        record = json.loads(upstream_path.read_text(encoding="utf-8")).get("meta", {}).get(
+            "checkpoint"
+        )
+    return dataset
+
+
+def _scoring_pool(dataset: Dataset, audit: AuditLog, *, stage: str) -> tuple[list, bool]:
+    """``(pool, is_fallback)``: the paternal pool, or an explicit, audited stand-in.
+
+    Where phasing leaves no paternal candidate the stage used to fall back,
+    silently, to EVERY match, including those phased MATERNAL, and to write
+    them out as the paternal pool. A match known to be maternal is never a
+    paternal candidate. The stand-in is the matches no side could be given
+    (UNASSIGNED) and it is flagged: on stderr, in the audit log, in the
+    checkpoint, in every hypothesis reason, and by the file it is written to
+    (``unphased_pool.csv``; ``paternal_pool.csv`` then holds no row).
+    """
+    pool = paternal_pool(dataset)
+    if pool:
+        return pool, False
+    stand_in = [m for m in dataset.matches if m.side is Side.UNASSIGNED]
+    counts = {
+        side.value: sum(1 for m in dataset.matches if m.side is side) for side in Side
+    }
+    audit.record(
+        "pool_fallback",
+        stage=stage,
+        paternal_candidates=0,
+        unassigned_used=len(stand_in),
+        sides=counts,
+        note=(
+            "phasing produced no paternal candidate; the stage ran on the UNASSIGNED "
+            "matches only. Matches phased MATERNAL are never used as paternal."
+        ),
+    )
+    print(
+        f"WARNING: {stage}: the paternal pool is EMPTY ({counts}). Running on the "
+        f"{len(stand_in)} match(es) phasing could not assign to a side; these are NOT "
+        f"paternal candidates. Supply relatives of the known side to `phase`.",
+        file=sys.stderr,
+    )
+    return stand_in, True
+
+
+def _finish(
+    dataset: Dataset,
+    register: ConflictRegister,
+    config: Config,
+    stage: str,
+    audit: AuditLog,
+    *,
+    source: str | None = None,
+) -> Path:
     dataset.conflicts = list(register.conflicts)
+    record: dict[str, Any] = {"stage": stage}
+    if source is not None:
+        record["upstream_stage"] = source
+        record["upstream_sha256"] = _sha256(checkpoint_path(config.work_dir(), source))
+    dataset.meta["checkpoint"] = record
     path = save(dataset, config.work_dir(), stage)
     audit.record("checkpoint", stage=stage, file=str(path))
     audit.close()
@@ -160,10 +270,16 @@ def cmd_ingest(args) -> int:
             subject_kit_ids=tuple(args.subject_kits.split(",")) if args.subject_kits else (),
             register=register,
         )
-    except FilePairingError as exc:
+    except (FilePairingError, IngestError) as exc:
         audit.close()
         print(f"ABORTED: {exc}", file=sys.stderr)
         return 2
+    if not dataset.matches:
+        print(
+            "WARNING: ingest: the recognised files hold no match row; every later stage "
+            "will have nothing to work on.",
+            file=sys.stderr,
+        )
     path = _finish(dataset, register, config, "ingest", audit)
     print(f"ingest: {len(dataset.matches)} match(es), {len(dataset.ystr)} Y-STR, "
           f"{len(dataset.bigy)} Big Y -> {path}")
@@ -173,7 +289,7 @@ def cmd_ingest(args) -> int:
 def cmd_phase(args) -> int:
     config = Config.load(args.config)
     audit = _audit_for(config)
-    dataset = load(config.work_dir(), "ingest")
+    dataset = _load_stage(config, "ingest", audit)
     register = _register_from(dataset)
     side = Side.MATERNAL if args.side.lower() == "maternal" else Side.PATERNAL_CANDIDATE
     dataset = phase(
@@ -186,7 +302,7 @@ def cmd_phase(args) -> int:
         work_dir=config.work_dir(),
         subject_is_male=not args.subject_female,
     )
-    path = _finish(dataset, register, config, "phasing", audit)
+    path = _finish(dataset, register, config, "phasing", audit, source="ingest")
     pool = paternal_pool(dataset)
     print(f"phase: paternal pool {len(pool)} of {len(dataset.matches)}; "
           f"{len(register)} conflict(s) -> {path}")
@@ -196,10 +312,10 @@ def cmd_phase(args) -> int:
 def cmd_normalise(args) -> int:
     config = Config.load(args.config)
     audit = _audit_for(config)
-    dataset = load(config.work_dir(), "phasing")
+    dataset = _load_stage(config, "phasing", audit)
     register = _register_from(dataset)
     dataset = normalise(dataset, config, audit, register)
-    path = _finish(dataset, register, config, "normalise", audit)
+    path = _finish(dataset, register, config, "normalise", audit, source="phasing")
     print(f"normalise: platforms {dataset.meta['normalise']['platforms']} -> {path}")
     return 0
 
@@ -208,7 +324,7 @@ def cmd_filter(args) -> int:
     config = Config.load(args.config)
     audit = _audit_for(config)
     reference = _load_reference(config, audit)
-    dataset = load(config.work_dir(), "normalise")
+    dataset = _load_stage(config, "normalise", audit)
     register = _register_from(dataset)
     if args.min_segment is not None:
         config.data["filter"]["min_segment_cm"] = float(args.min_segment)
@@ -216,7 +332,7 @@ def cmd_filter(args) -> int:
     scored, degraded, background = apply_filter(
         dataset, config, audit, register, reference, strict=args.strict
     )
-    path = _finish(dataset, register, config, "filter", audit)
+    path = _finish(dataset, register, config, "filter", audit, source="normalise")
     print(f"filter: scored {len(scored)}, degraded {len(degraded)}, background "
           f"{len(background)} -> {path}")
     return 0
@@ -225,13 +341,14 @@ def cmd_filter(args) -> int:
 def cmd_cluster(args) -> int:
     config = Config.load(args.config)
     audit = _audit_for(config)
-    dataset = load(config.work_dir(), "filter")
+    dataset = _load_stage(config, "filter", audit)
     register = _register_from(dataset)
     if args.autocluster:
         print(refuse_autocluster(config, audit), file=sys.stderr)
         audit.close()
         return 2
-    clusters = cluster_by_overlap(paternal_pool(dataset) or dataset.matches, config, audit)
+    cluster_pool, cluster_fallback = _scoring_pool(dataset, audit, stage="cluster")
+    clusters = cluster_by_overlap(cluster_pool, config, audit)
     legs = []
     if args.cross_matches:
         from .parsers import load_cross_matches
@@ -254,7 +371,7 @@ def cmd_cluster(args) -> int:
         }
         for c in clusters
     ]
-    path = _finish(dataset, register, config, "cluster", audit)
+    path = _finish(dataset, register, config, "cluster", audit, source="filter")
     write_clusters(config.out_dir(), clusters)
     tri = sum(1 for c in clusters if c.is_triangulated)
     print(f"cluster: {len(clusters)} segment-overlap group(s), "
@@ -266,9 +383,18 @@ def cmd_score(args) -> int:
     config = Config.load(args.config)
     audit = _audit_for(config)
     reference = _load_reference(config, audit)
-    dataset = load(config.work_dir(), "cluster")
+    dataset = _load_stage(config, "cluster", audit)
     register = _register_from(dataset)
-    pool = paternal_pool(dataset) or dataset.matches
+    hypotheses_path = Path(args.hypotheses)
+    if not hypotheses_path.is_file():
+        audit.close()
+        raise InputError(f"hypotheses file {hypotheses_path} does not exist")
+    try:
+        hypotheses = load_hypotheses(hypotheses_path)
+    except Exception:
+        audit.close()
+        raise
+    pool, pool_fallback = _scoring_pool(dataset, audit, stage="score")
     backend = make_backend(args.model, reference, config, audit, config.work_dir())
     # The floor is what background.csv is written against. It is NOT the spec 6.1
     # endogamy baseline: at the filter threshold it is a few hundredths of a cM.
@@ -280,7 +406,7 @@ def cmd_score(args) -> int:
                 score_hypothesis(
                     h, pool, backend, config, audit, register, endogamy_baseline=baseline
                 )
-                for h in load_hypotheses(Path(args.hypotheses))
+                for h in hypotheses
             ]
         )
     except CrossPlatformPooling as exc:
@@ -290,10 +416,21 @@ def cmd_score(args) -> int:
         audit.close()
         print(f"ABORTED: {exc}", file=sys.stderr)
         return 2
+    if pool_fallback:
+        flag = (
+            " POOL_FALLBACK: phasing left the paternal pool empty, so this was scored on "
+            "matches no side could be assigned to; they are not established paternal "
+            "candidates."
+        )
+        scores = [dataclasses.replace(s, reason=s.reason + flag) for s in scores]
+    dataset.meta["pool_fallback"] = pool_fallback
     dataset.meta["scores"] = [
         {
             "hypothesis_id": s.hypothesis_id,
             "likelihood": None if is_missing(s.likelihood) else float(s.likelihood),
+            "tail_likelihood": (
+                None if is_missing(s.tail_likelihood) else float(s.tail_likelihood)
+            ),
             "verdict": s.verdict.value,
             "reason": s.reason,
             "backend": s.backend,
@@ -316,10 +453,17 @@ def cmd_score(args) -> int:
         for s in scores
     ]
     dataset.meta["hypotheses_file"] = str(args.hypotheses)
-    path = _finish(dataset, register, config, "score", audit)
+    path = _finish(dataset, register, config, "score", audit, source="cluster")
     annotator = Annotator.from_config(config)
     write_hypotheses(config.out_dir(), scores, pool, annotator, dataset.identities)
-    write_paternal_pool(config.out_dir(), pool)
+    # paternal_pool.csv holds paternal candidates and nothing else. A stand-in
+    # pool goes to its own file, so its name cannot be mistaken for the claim.
+    write_paternal_pool(config.out_dir(), [] if pool_fallback else pool)
+    unphased = config.out_dir() / "unphased_pool.csv"
+    if pool_fallback:
+        write_paternal_pool(config.out_dir(), pool, name="unphased_pool.csv")
+    elif unphased.is_file():
+        unphased.unlink()
     write_background(
         config.out_dir(), [m for m in dataset.matches if m.confidence_band is Band.NOISE], floor
     )
@@ -327,12 +471,26 @@ def cmd_score(args) -> int:
     for s in scores:
         print(f"{s.hypothesis_id}: likelihood {render(s.likelihood, places=6)} "
               f"{s.verdict.value}")
-    print(f"score: {len(scores)} hypothesis/hypotheses on the {args.model} backend -> {path}")
+    used = sorted({b for s in scores for b in s.backend.split(";") if b})
+    backend_text = args.model
+    if used and used != [args.model]:
+        # e.g. simulate asked for, Ped-sim absent, the table substituted.
+        backend_text = f"{', '.join(used)} (requested {args.model}; substituted)"
+    print(f"score: {len(scores)} hypothesis/hypotheses on the {backend_text} backend -> {path}")
     return 0
 
 
+#: How the background figure added to gene-drop output was obtained. Written to
+#: pedigree_paths.csv beside the figure so the two scales are not mistaken for one.
+BASELINE_BASIS = (
+    "survey mean minus coefficient x genome.total_cm, over table rows at or below "
+    "scoring.endogamy_residual_max_coefficient; fitted on the analytic scale, not "
+    "against the gene drop's own map or segment threshold"
+)
+
+
 def _genedrop_baseline(config) -> float:
-    """Expected Ashkenazi background at the gene-drop's own segment threshold.
+    """The survey-fitted Ashkenazi background added to gene-drop output.
 
     The gene drop simulates pedigree paths only, so its totals are what the stated
     relationship contributes and nothing else. Two Ashkenazim who are not related
@@ -340,8 +498,14 @@ def _genedrop_baseline(config) -> float:
     against pedigree sharing PLUS background. Printing a caveat and leaving a human
     to add the figure by hand is how a wrong constant gets used; the engine adds it.
 
-    The floor is evaluated at the threshold the simulation itself counts segments
-    above, so the two quantities are on the same footing.
+    The two quantities are NOT on quite the same footing, and this used to say
+    they were. The baseline is the survey mean minus ``coefficient x
+    genome.total_cm`` (a 6,800 cM genome, no segment cut); the simulation runs on
+    the ``genedrop.chromosome_lengths_cm`` map (2 x 3,536 = 7,072 cM) and counts
+    segments above ``genedrop.min_segment_cm``. Refitted against gene-drop means
+    at 7 cM over the same rows the figure is about 56 cM against 53 here: a
+    difference of a few cM, well inside the spread of any one pair, but real.
+    The basis is written beside the figure (``endogamy_baseline_basis``).
     """
     from .reference import ReferenceSet
 
@@ -352,8 +516,38 @@ def _genedrop_baseline(config) -> float:
     )
 
 
-def _plus_background(quantile, baseline: float) -> str:
-    return render(quantile if is_missing(quantile) else float(quantile) + baseline, places=1)
+def _plus_background(quantile, baseline: float, cap: float = math.inf) -> str:
+    return render(
+        quantile if is_missing(quantile) else min(float(quantile) + baseline, cap), places=1
+    )
+
+
+def _is_half_identical(pedigree, report) -> bool:
+    """Whether ``coefficient x genome`` is the half-identical total a match list reports.
+
+    The sum of path coefficients is 2 x kinship, on which a stretch identical on
+    BOTH copies counts twice. It equals the half-identical expectation only
+    where the pair cannot be identical on both copies and neither is inbred.
+    This says True only where that is certain: a single line of descent that is
+    not full siblings, through no inbred ancestor, between two people who are
+    not themselves inbred. Elsewhere (full siblings 3,400 against a true 2,550
+    on 6,800; double first cousins 1,700 against 1,487.5; an inbred child and
+    its own parent 3,825 against 3,400) the figure overstates what will be
+    seen and the gene-drop columns are the ones to read.
+    """
+    if report.inbred_apexes:
+        return False
+    if pedigree.inbreeding(report.subject) > 0 or pedigree.inbreeding(report.match) > 0:
+        return False
+    if len(report.paths) == 0:
+        return True
+    if len(report.paths) > 1:
+        return False
+    (path,) = report.paths
+    full_siblings = (
+        not path.half and path.subject_generations == 1 and path.match_generations == 1
+    )
+    return not full_siblings
 
 
 def _quantile_text(quantile) -> str:
@@ -380,11 +574,31 @@ def cmd_pedigree(args) -> int:
         if not pairs:
             raise PedigreeError("no pairs given; write them as A:B,C:D")
         reports = [pedigree.path_report(a, b) for a, b in pairs]
-        observed: dict[tuple[str, str], float] = {}
+        requested = {frozenset(pair) for pair in pairs}
+        observed: dict[frozenset[str], float] = {}
         for item in (args.observed.split(",") if args.observed else ()):
+            if not item.strip():
+                continue
             pair_text, _, value = item.partition("=")
             (a, b), = parse_pairs(pair_text)
-            observed[(a, b)] = float(value)
+            # The order a pair is typed in is not part of the pair: B:A is A:B.
+            if frozenset((a, b)) not in requested:
+                raise PedigreeError(
+                    f"--observed names {a}:{b}, which is not one of the pairs in --pairs; "
+                    f"an observed figure for a pair that is not reported would be dropped"
+                )
+            try:
+                figure = float(value)
+            except ValueError:
+                raise PedigreeError(
+                    f"--observed {a}:{b}={value!r} is not a number of cM"
+                ) from None
+            if not math.isfinite(figure) or figure < 0:
+                raise PedigreeError(
+                    f"--observed {a}:{b}={value} is not a shared-DNA figure; it must be "
+                    f"a finite number of cM, zero or more"
+                )
+            observed[frozenset((a, b))] = figure
         result = (
             simulate_from_config(pedigree, pairs, config, audit, replicates=args.replicates)
             if args.simulate
@@ -403,7 +617,10 @@ def cmd_pedigree(args) -> int:
     fields = [
         "subject", "match", "n_paths", "path_model", "coefficient_from_paths",
         "coefficient_exact", "paths_account_for_all_sharing", "inbred_common_ancestors",
-        "expected_cm_pedigree_only", "backend", "sim_mean_total_cm", "sim_sd_total_cm",
+        "expected_cm_pedigree_only",
+        # What scale that figure is on, and whether it is what a match list reports.
+        "expected_cm_scale", "expected_cm_is_half_identical",
+        "backend", "sim_mean_total_cm", "sim_sd_total_cm",
         "sim_p05_total_cm", "sim_p95_total_cm", "sim_mean_longest_cm", "sim_share_zero",
         # Why a quantile is BLANK, where it is (spec 3.3): empty when it is a figure.
         "sim_p05_total_reason", "sim_p95_total_reason",
@@ -412,7 +629,17 @@ def cmd_pedigree(args) -> int:
         "endogamy_baseline_cm", "sim_mean_total_with_background_cm",
         "sim_p05_total_with_background_cm", "sim_p95_total_with_background_cm",
         "observed_total_cm", "observed_percentile",
+        # Spec 3.3, the reason for a BLANK in the two columns above: empty when a figure.
+        "observed_total_reason", "observed_percentile_reason",
+        # The map the simulated columns are on, and how the background was fitted.
+        "sim_map_cm", "sim_min_segment_cm", "endogamy_baseline_basis",
     ]
+    sim_map_cm = sum(float(v) for v in config.get("genedrop.chromosome_lengths_cm"))
+    scale_text = (
+        f"relatedness scale: coefficient_exact (2 x kinship) x genome.total_cm={genome:g}; "
+        f"the simulated columns are on the genedrop.chromosome_lengths_cm map "
+        f"({sim_map_cm:g} cM per copy, {2 * sim_map_cm:g} cM for two)"
+    )
     with out_path.open("w", newline="", encoding="utf-8") as fh:
         writer = csv.DictWriter(fh, fieldnames=fields)
         writer.writeheader()
@@ -424,17 +651,28 @@ def cmd_pedigree(args) -> int:
                 "path_model": report.describe(),
                 "coefficient_from_paths": f"{report.coefficient_from_paths:.6g}",
                 "coefficient_exact": f"{report.coefficient_exact:.6g}",
-                "paths_account_for_all_sharing": report.consistent,
+                "paths_account_for_all_sharing": render(bool(report.consistent)),
                 "inbred_common_ancestors": ";".join(report.inbred_apexes) or "none",
                 "expected_cm_pedigree_only": f"{report.coefficient_exact * genome:.1f}",
+                "expected_cm_scale": scale_text,
+                "expected_cm_is_half_identical": render(
+                    _is_half_identical(pedigree, report)
+                ),
             }
-            for key in fields[9:]:
+            for key in fields[fields.index("backend"):]:
                 row[key] = "BLANK"
             # Until a simulation fills them, the quantiles are BLANK because none was run.
             row["sim_p05_total_reason"] = row["sim_p95_total_reason"] = Reason.NOT_DONE.value
-            obs = observed.get((report.subject, report.match))
+            row["sim_map_cm"] = f"{sim_map_cm:g}"
+            row["endogamy_baseline_basis"] = BASELINE_BASIS
+            obs = observed.get(frozenset((report.subject, report.match)))
+            row["observed_total_reason"] = Reason.NOT_SUPPLIED.value
+            row["observed_percentile_reason"] = (
+                Reason.NOT_SUPPLIED.value if obs is None else Reason.NOT_DONE.value
+            )
             if obs is not None:
                 row["observed_total_cm"] = f"{obs:g}"
+                row["observed_total_reason"] = ""
             line = (
                 f"{report.subject}:{report.match}  {len(report.paths)} path(s), "
                 f"coefficient {report.coefficient_exact:.6g}"
@@ -453,23 +691,29 @@ def cmd_pedigree(args) -> int:
                     sim_p05_total_reason=reason_of(p05),
                     sim_p95_total_reason=reason_of(p95),
                     endogamy_baseline_cm=f"{baseline:.1f}",
-                    sim_mean_total_with_background_cm=f"{dist.mean_total + baseline:.1f}",
+                    sim_min_segment_cm=f"{result.min_segment_cm:g}",
+                    # Capped at one copy of the map: a half-identical total cannot
+                    # exceed it, so parent and child do not read 3,536 + 53.
+                    sim_mean_total_with_background_cm=(
+                        f"{min(dist.mean_total + baseline, sim_map_cm):.1f}"
+                    ),
                     # A BLANK quantile stays BLANK: background is not added to an
                     # absent figure to make a present one.
-                    sim_p05_total_with_background_cm=_plus_background(p05, baseline),
-                    sim_p95_total_with_background_cm=_plus_background(p95, baseline),
+                    sim_p05_total_with_background_cm=_plus_background(p05, baseline, sim_map_cm),
+                    sim_p95_total_with_background_cm=_plus_background(p95, baseline, sim_map_cm),
                     sim_mean_longest_cm=f"{dist.mean_longest:.1f}",
                     sim_share_zero=f"{dist.share_zero:.4f}",
                 )
                 line += (
                     f"; simulated {dist.mean_total:.0f} cM pedigree"
                     f" + {baseline:.0f} background"
-                    f" = {dist.mean_total + baseline:.0f} cM "
+                    f" = {min(dist.mean_total + baseline, sim_map_cm):.0f} cM "
                     f"(5%-95%: {_quantile_text(p05)}-{_quantile_text(p95)})"
                 )
                 if obs is not None:
                     pct = dist.percentile_of_total(obs)
                     row["observed_percentile"] = f"{pct:.1f}"
+                    row["observed_percentile_reason"] = ""
                     line += f"; observed {obs:g} is at the {pct:.0f}th percentile"
             if not report.consistent:
                 line += (
@@ -514,7 +758,7 @@ def cmd_ydna(args) -> int:
     audit = _audit_for(config)
     reference = _load_reference(config, audit)
     stage = _latest_stage(config, before="ydna")
-    dataset = load(config.work_dir(), stage)
+    dataset = _load_stage(config, stage, audit)
     audit.record("ydna_source", stage=stage)
     register = _register_from(dataset)
     annotator = Annotator.from_config(config)
@@ -566,7 +810,7 @@ def cmd_ydna(args) -> int:
         "surnames_tested": [s.stem for s in surnames],
         "strong_positive": [s.stem for s in surnames if s.strong_positive],
     }
-    _finish(dataset, register, config, "ydna", audit)
+    _finish(dataset, register, config, "ydna", audit, source=stage)
     print(f"ydna: {len(dataset.ystr)} Y-STR, {len(dataset.bigy)} Big Y -> {path}")
     return 0
 
@@ -613,12 +857,70 @@ def cmd_litvak(args) -> int:
     return 0
 
 
+def cmd_conflicts(args) -> int:
+    """List the conflict register, or record the resolution of one entry.
+
+    Spec 8.3 lets a RESOLVED conflict stop capping a verdict, and there was no
+    way to resolve one. The resolution is written to the checkpoint the score
+    stage reads, so ``score`` has to be re-run for it to reach a verdict; the
+    stale-checkpoint check refuses a report built on the old scores until it is.
+    """
+    config = Config.load(args.config)
+    audit = _audit_for(config)
+    stage = args.stage
+    dataset = _load_stage(config, stage, audit)
+    register = _register_from(dataset)
+    if args.resolve is None:
+        for index, conflict in enumerate(register.conflicts):
+            state = (
+                f"RESOLVED: {render(conflict.resolution)}" if conflict.resolved else "unresolved"
+            )
+            print(
+                f"{index}: {conflict.category} on {conflict.subject} [{conflict.stage}] "
+                f"{state}\n    {conflict.detail}"
+            )
+        print(f"conflicts: {len(register)} in the {stage} checkpoint")
+        audit.close()
+        return 0
+    text = (args.resolution or "").strip()
+    if not 0 <= args.resolve < len(register.conflicts):
+        audit.close()
+        raise InputError(
+            f"there is no conflict {args.resolve} in the {stage} checkpoint; it holds "
+            f"{len(register)} (numbered from 0, see `conflicts`)"
+        )
+    if not text:
+        audit.close()
+        raise InputError(
+            "a resolution needs --resolution with the evidence that settles the conflict; "
+            "a conflict is not resolved by saying so"
+        )
+    resolved = register.resolve(args.resolve, text)
+    audit.record(
+        "conflict_resolved",
+        stage=stage,
+        index=args.resolve,
+        category=resolved.category,
+        subject=resolved.subject,
+        resolution=text,
+    )
+    dataset.conflicts = list(register.conflicts)
+    save(dataset, config.work_dir(), stage)
+    write_conflicts(config.out_dir(), register)
+    audit.close()
+    print(
+        f"conflicts: {resolved.category} on {resolved.subject} marked resolved in the "
+        f"{stage} checkpoint. Re-run the stages after {stage} for it to reach a verdict."
+    )
+    return 0
+
+
 def cmd_report(args) -> int:
     config = Config.load(args.config)
     audit = _audit_for(config)
     reference = _load_reference(config, audit)
     stage = _latest_stage(config, require="scores", before="report")
-    dataset = load(config.work_dir(), stage)
+    dataset = _load_stage(config, stage, audit)
     audit.record("report_source", stage=stage, meta_keys=sorted(dataset.meta))
     register = _register_from(dataset)
     annotator = Annotator.from_config(config)
@@ -715,6 +1017,11 @@ def _scores_from_meta(dataset: Dataset):
                 likelihood=raw["likelihood"] if raw["likelihood"] is not None else Missing(
                     Reason.NOT_COMPUTABLE,
                     detail="not scored",
+                ),
+                tail_likelihood=(
+                    raw["tail_likelihood"]
+                    if raw.get("tail_likelihood") is not None
+                    else Missing(Reason.NOT_COMPUTABLE, detail="not recorded")
                 ),
                 verdict=Verdict(raw["verdict"]),
                 reason=raw["reason"],
@@ -829,6 +1136,17 @@ def build_parser(config_for_help: Config | None = None) -> argparse.ArgumentPars
     p.add_argument("--log", default="", help="researcher search log (YAML)")
     p.set_defaults(func=cmd_litvak)
 
+    p = subs.add_parser(
+        "conflicts", help="list the conflict register, or mark one conflict resolved"
+    )
+    p.add_argument(
+        "--stage", default="cluster", choices=[s for s in STAGES if s not in ("annotate", "report")],
+        help="the checkpoint to read and write (default: cluster, which score reads)",
+    )
+    p.add_argument("--resolve", type=int, default=None, help="index of the conflict to resolve")
+    p.add_argument("--resolution", default="", help="the evidence that settles it")
+    p.set_defaults(func=cmd_conflicts)
+
     p = subs.add_parser("report", help="stage 9: report")
     p.add_argument(
         "--gps",
@@ -848,7 +1166,19 @@ def build_parser(config_for_help: Config | None = None) -> argparse.ArgumentPars
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    return int(args.func(args))
+    try:
+        return int(args.func(args))
+    except (HypothesisError, FormatError, IngestError, InputError, UnicodeDecodeError) as exc:
+        # What the user supplied cannot be used. One line and a non-zero exit, not
+        # a traceback: the fault is in a file, not in the engine. A missing
+        # checkpoint is deliberately NOT caught here; it stays a FileNotFoundError.
+        if isinstance(exc, UnicodeDecodeError):
+            exc = InputError(
+                f"an input file is not UTF-8 text ({exc.reason} at byte {exc.start}); "
+                f"re-export it as UTF-8"
+            )
+        print(f"{args.command}: {exc}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":  # pragma: no cover

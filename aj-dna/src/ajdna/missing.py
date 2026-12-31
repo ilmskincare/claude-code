@@ -11,6 +11,7 @@ difference between an argument from absence and an argument from silence.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Final
@@ -82,6 +83,13 @@ def parse_optional_float(raw: str | None, *, reason: Reason = Reason.NOT_SUPPLIE
 
     Never returns 0.0 for an unparseable or empty field: a zero is a
     measurement and an absence is not.
+
+    ``nan``, ``inf`` and an overflowing literal such as ``1e999`` all satisfy
+    ``float()``, and a negative figure parses too. None of them is a shared-DNA
+    measurement, a count or a position, which is everything this is used for,
+    and a NaN compares false with every threshold, so it used to fall through
+    the bands and be scored. They are absent values with a reason, like any
+    other field that cannot be read.
     """
     if raw is None:
         return Missing(reason)
@@ -89,9 +97,14 @@ def parse_optional_float(raw: str | None, *, reason: Reason = Reason.NOT_SUPPLIE
     if text == "" or text.upper() == BLANK or text == "-":
         return Missing(reason, detail=f"source field {text!r}")
     try:
-        return float(text.replace(",", ""))
+        value = float(text.replace(",", ""))
     except ValueError:
         return Missing(Reason.NOT_COMPUTABLE, detail=f"unparseable {text!r}")
+    if not math.isfinite(value):
+        return Missing(Reason.NOT_COMPUTABLE, detail=f"not a finite number: {text!r}")
+    if value < 0:
+        return Missing(Reason.NOT_COMPUTABLE, detail=f"negative figure: {text!r}")
+    return value
 
 
 def parse_optional_int(raw: str | None, *, reason: Reason = Reason.NOT_SUPPLIED):

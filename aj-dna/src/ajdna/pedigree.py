@@ -53,6 +53,9 @@ class Pedigree:
 
     parents: Mapping[str, tuple[str, str]]
     sexes: Mapping[str, Sex] = field(default_factory=dict)
+    # People listed with no parents who are nobody's parent either: in the file,
+    # but connected to no one in it.
+    isolated: frozenset[str] = frozenset()
 
     # ------------------------------------------------------------------ build
 
@@ -83,7 +86,14 @@ class Pedigree:
                     )
                 sex[parent] = expected
             full[child] = (father, mother)
-        ped = cls(parents=full, sexes=sex)
+        connected = set(full)
+        for father, mother in full.values():
+            connected.update((father, mother))
+        ped = cls(
+            parents=full,
+            sexes=sex,
+            isolated=frozenset(person for person in parents if person not in connected),
+        )
         ped.order()  # raises on a cycle
         return ped
 
@@ -191,6 +201,11 @@ class Pedigree:
         known = set(self.people())
         for person in (subject, match):
             if person not in known:
+                if person in self.isolated:
+                    raise PedigreeError(
+                        f"{person!r} is listed in the pedigree file but has no parent and "
+                        f"no child in it, so no line of descent connects them to anyone"
+                    )
                 raise PedigreeError(f"{person!r} is not in the pedigree")
         if subject == match:
             raise PedigreeError("a path set is between two different people")

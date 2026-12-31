@@ -408,7 +408,10 @@ def test_the_veto_still_fires_on_the_other_statistic_of_a_floored_row(
     """An excess on the total does not shelter a near-impossible longest segment."""
     row = reference.relationships.get("2C")
     span = row.longest.mean - row.longest.minimum
-    match = mk("T", total_cm=row.total.maximum + 1.0, longest=row.longest.minimum + 0.2 * span)
+    # A 1 per cent lower tail. This was 0.2 * span, a 10 per cent tail, which the veto
+    # caught only while it was compared with the tail CUBED; a one-in-ten event is not
+    # near-impossible and is no longer vetoed (see the calibration tests).
+    match = mk("T", total_cm=row.total.maximum + 1.0, longest=row.longest.minimum + 0.02 * span)
     backend = TableBackend(reference=reference, audit=audit)
     score = score_tester(match, [path(3, 3)], backend, config, audit, hypothesis_id="H")
     assert score.excess_floored_total is True
@@ -424,7 +427,8 @@ def test_a_vetoed_row_says_it_was_vetoed(reference, config, audit):
     """The veto's note used to be overwritten by the penalty note on the next line."""
     score = _tail_score(
         reference, config, audit, "2C", 3, 3,
-        total=lambda d: d.minimum + 0.2 * (d.mean - d.minimum),
+        # A 1 per cent lower tail (was 0.2, a 10 per cent tail: see above).
+        total=lambda d: d.minimum + 0.02 * (d.mean - d.minimum),
     )
     veto = config.float_("scoring.component_veto")
     assert 0.0 < float(score.component_total) < veto
@@ -1066,7 +1070,11 @@ def test_an_excess_never_yields_a_better_verdict_than_the_same_tester_at_the_mea
     backend = TableBackend(reference=reference, audit=audit)
     hypothesis = Hypothesis("H1", (path(3, 3),), (Prediction("T1"), Prediction("T2")))
     span = row.longest.mean - row.longest.minimum
-    short = mk("T2", total_cm=row.total.mean, longest=row.longest.minimum + 2 * 0.09 * span)
+    # A 0.04 per cent lower tail. This was 2 * 0.09, a 9 per cent tail, which excluded
+    # only while the threshold was compared with the tail CUBED. Pooled with a tester
+    # exactly on the mean (tail 0.5) the shortfall has to be this deep to exclude:
+    # sqrt(0.5 * 0.0004) = 0.014, under verdict_excluded_max_likelihood.
+    short = mk("T2", total_cm=row.total.mean, longest=row.longest.minimum + 2 * 0.0004 * span)
 
     def run(t1):
         return score_hypothesis(hypothesis, [t1, short], backend, config, audit, register)

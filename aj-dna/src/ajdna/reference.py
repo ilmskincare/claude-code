@@ -357,9 +357,15 @@ class RelationshipTable:
         threshold, orders of magnitude under what Ashkenazi pairs actually share.
         This instead measures the background the survey itself contains: for every
         relationship, the published mean minus the pedigree-only expectation
-        ``coefficient * genome_cm``. That residual is flat across the table -
-        72, 60, 60, 57, 60, 40, 44 cM from first to fifth cousin - which is what an
-        additive background independent of the pedigree path must look like.
+        ``coefficient * genome_cm``. That residual is roughly flat across the table -
+        72, 60, 36, 60, 57, 60, 39, 44 cM for 1C, 1C1R, 1C2R, 2C, 2C1R, 3C, 4C, 5C -
+        which is what an additive background independent of the pedigree path must
+        look like (1C2R, on 129 submissions, is the low one).
+
+        It is fitted on the ANALYTIC scale (``genome_cm``, no segment cut). The
+        gene drop runs on its own, slightly longer map with a segment threshold,
+        so added to gene-drop output the figure is a few cM low (about 53 against
+        56 refitted at 7 cM); pedigree_paths.csv states the basis beside it.
 
         Rows at or below ``max_coefficient`` are used: close relationships are
         dominated by pedigree sharing, so their residual is mostly noise in the

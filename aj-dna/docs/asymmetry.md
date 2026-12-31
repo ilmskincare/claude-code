@@ -48,6 +48,40 @@ A tail lies in [0, 1], so an exponent above 1 shrinks it and an exponent of 1
 leaves it alone. The asymmetry is therefore a single pair of configured numbers,
 not a branch in the code.
 
+## The verdict thresholds are tail probabilities
+
+`scoring.verdict_excluded_max_likelihood`, `scoring.verdict_consistent_min_likelihood`
+and `scoring.component_veto` are compared with the tail BEFORE the exponent (and
+with `tail_likelihood`, the likelihood rebuilt from those tails), never with the
+penalised component. The exponent ranks; it does not decide the verdict.
+
+They used to be compared with the penalised figure, and the numbers did not
+survive that. With exponent 3 and a threshold of 0.02, every shortfall in the
+lowest 27.1 per cent of its own distribution fell under the veto
+(0.271 ** 3 = 0.02) and the hypothesis was EXCLUDED; the best any below-mean
+observation could score was 0.5 ** 3 = 0.125, under the 0.20 needed for
+CONSISTENT. Drawing observations from the reference distribution of the TRUE
+relationship, 27 to 48 per cent were EXCLUDED on the table backend and 21 to 41
+per cent on the gene drop. On the tail scale a true hypothesis is excluded on a
+shortfall about `verdict_excluded_max_likelihood` of the time per statistic
+scored (`tests/test_validation_fixes.py` draws from the distribution and
+asserts it).
+
+What this does not change: the component, the likelihood, the rank and the
+probability column are the penalised figures they always were. An observation
+just under a mean still scores a quarter of one just over it, so the RANKING
+still leans toward the more distant of two neighbouring relationships (270 cM
+with a 48 cM longest segment sits on the second-cousin mean and ranks 2C1R
+first). That is the asymmetry as specified, pinned by
+`test_the_asymmetry_holds_all_the_way_out_to_the_published_bounds`, and it is
+OPEN for an owner decision: ranking on a symmetric or density-based figure and
+keeping the asymmetry for the verdict alone is the alternative. Both figures
+are written to `hypotheses.csv` (`likelihood`, `tail_likelihood`, `tail_total`,
+`tail_longest`) so either reading can be made from the output.
+
+On the excess side the exponent is 1, the two scales are the same number, and
+nothing below is affected.
+
 ## At and beyond the published bounds
 
 A tail of exactly zero means the observation lies at or beyond a published
@@ -56,7 +90,9 @@ observations do not mean the same thing.
 
 **Shortfall: at or below the published minimum.** The component is reported as
 zero and the hypothesis is EXCLUDED, with the range it was excluded against
-printed on the row. It is not nudged to a small positive number to keep a
+printed on the row. (A row built on fewer than `scoring.hard_bounds_min_n`
+submissions is the exception: its minimum is the smallest of a handful, so the
+tail is held at `1 / (n + 1)`; see docs/deviations.md section 5.) It is not nudged to a small positive number to keep a
 hypothesis alive. Endogamy and undiscovered paths add sharing; nothing in this
 population takes it away, so too little sharing has no explanation other than
 the path model being wrong.

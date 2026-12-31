@@ -217,6 +217,14 @@ def phase(
             autosomal = [s for s in match.segments if not s.is_x]
             if not autosomal:
                 side = Side.UNASSIGNED
+                audit.record(
+                    "phasing_unassigned",
+                    match_id=match.match_id,
+                    reason=(
+                        "only X-chromosome segments were supplied for this match; X "
+                        "sharing is not autosomal sharing and no side is derived from it"
+                    ),
+                )
             else:
                 weighted = sum(
                     s.cm * _covered_fraction(s, union) for s in autosomal

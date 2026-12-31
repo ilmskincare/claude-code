@@ -7,6 +7,7 @@ the modal case, so a hypothesis is never rejected for doing so.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Sequence
@@ -145,10 +146,45 @@ class Hypothesis:
         }
 
 
+def _generations(raw: dict[str, Any], key: str, hypothesis_id: str) -> int:
+    """A generation count: a whole number, zero or more. Never truncated to one."""
+    value = raw[key]
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise HypothesisError(
+            f"{hypothesis_id}: {key} is {value!r}; a generation count is a whole number"
+        )
+    if isinstance(value, float) and (not math.isfinite(value) or value != int(value)):
+        raise HypothesisError(
+            f"{hypothesis_id}: {key} is {value!r}; a generation count is a whole number "
+            "and is not rounded to one"
+        )
+    if value < 0:
+        raise HypothesisError(f"{hypothesis_id}: {key} is {value!r}; it cannot be negative")
+    return int(value)
+
+
 def _path_from_dict(raw: dict[str, Any], hypothesis_id: str) -> DescentPath:
+    if not isinstance(raw, dict):
+        raise HypothesisError(f"{hypothesis_id}: a path must be a mapping, got {raw!r}")
     for key in ("subject_generations", "match_generations"):
         if key not in raw:
             raise HypothesisError(f"{hypothesis_id}: a path is missing {key!r}")
+    subject_generations = _generations(raw, "subject_generations", hypothesis_id)
+    match_generations = _generations(raw, "match_generations", hypothesis_id)
+    if subject_generations + match_generations < 1:
+        raise HypothesisError(
+            f"{hypothesis_id}: a path of 0 + 0 generations relates a person to "
+            "themselves; a descent path has at least one meiosis"
+        )
+    declared_sexes = raw.get("sexes", [])
+    if not isinstance(declared_sexes, (list, tuple)):
+        raise HypothesisError(f"{hypothesis_id}: sexes must be a list, got {declared_sexes!r}")
+    if declared_sexes and len(declared_sexes) != subject_generations + match_generations:
+        raise HypothesisError(
+            f"{hypothesis_id}: a path of {subject_generations} + {match_generations} "
+            f"generations has {subject_generations + match_generations} meioses but "
+            f"{len(declared_sexes)} sexes are listed. Give one per meiosis, or none."
+        )
     sexes_raw = raw.get("sexes", [])
     sexes: list[Sex | Missing] = []
     for item in sexes_raw:
@@ -189,8 +225,8 @@ def _path_from_dict(raw: dict[str, Any], hypothesis_id: str) -> DescentPath:
             )
     return DescentPath(
         common_ancestors=ancestors,
-        subject_generations=int(raw["subject_generations"]),
-        match_generations=int(raw["match_generations"]),
+        subject_generations=subject_generations,
+        match_generations=match_generations,
         sexes=tuple(sexes),
         half=half,
     )
@@ -200,7 +236,18 @@ def _cross_pair_cm(raw: dict, hypothesis_id: str) -> float | None:
     """The sharing between two people other than the subject, if stated."""
     if "observed_total_cm" not in raw:
         return None
-    value = float(raw["observed_total_cm"])
+    try:
+        value = float(raw["observed_total_cm"])
+    except (TypeError, ValueError):
+        raise HypothesisError(
+            f"{hypothesis_id}: observed_total_cm is {raw['observed_total_cm']!r}, "
+            "which is not a number"
+        ) from None
+    if not math.isfinite(value):
+        raise HypothesisError(
+            f"{hypothesis_id}: observed_total_cm is {raw['observed_total_cm']!r}; "
+            "shared DNA is a finite number of cM"
+        )
     if value < 0:
         raise HypothesisError(
             f"{hypothesis_id}: observed_total_cm is {value:g}; shared DNA is not negative"
@@ -230,31 +277,91 @@ def _cross_pair_between(raw: dict, hypothesis_id: str) -> tuple[str, str] | None
     return (str(pair[0]), str(pair[1]))
 
 
+def _reject_repeated_paths(paths: Sequence[DescentPath], hypothesis_id: str) -> None:
+    """The same line of descent listed twice is one path, not two.
+
+    Coefficients add across paths, so a repeated entry doubles the expectation:
+    a second cousin written twice is read as a first cousin once removed. Two
+    paths of the same shape through DIFFERENT ancestors are a double
+    relationship and are legitimate, so only a repeat that names the same
+    ancestors is refused; unnamed paths cannot be told apart and are left.
+    """
+    seen: set[tuple] = set()
+    for path in paths:
+        if not path.common_ancestors:
+            continue
+        key = (
+            frozenset(path.common_ancestors), path.subject_generations,
+            path.match_generations, path.half,
+        )
+        if key in seen:
+            raise HypothesisError(
+                f"{hypothesis_id}: the path through {'+'.join(path.common_ancestors)} "
+                f"({path.subject_generations} + {path.match_generations} generations) is "
+                "listed twice. Sharing is summed over paths, so a repeated path doubles "
+                "the expectation. List each line of descent once."
+            )
+        seen.add(key)
+
+
 def load_hypotheses(path: Path) -> list[Hypothesis]:
-    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    try:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except yaml.YAMLError as exc:
+        raise HypothesisError(f"{path.name}: not valid YAML: {exc}") from None
+    if raw is None:
+        raise HypothesisError(f"{path.name}: the file is empty; it lists no hypothesis")
     if isinstance(raw, dict) and "hypotheses" in raw:
         items = raw["hypotheses"]
     elif isinstance(raw, list):
         items = raw
     else:
         items = [raw]
+    if not isinstance(items, list) or not items:
+        raise HypothesisError(f"{path.name}: the file lists no hypothesis")
 
     out: list[Hypothesis] = []
+    seen_ids: set[str] = set()
     for item in items:
+        if not isinstance(item, dict):
+            raise HypothesisError(
+                f"{path.name}: a hypothesis must be a mapping with hypothesis_id, paths "
+                f"and predictions, got {item!r}"
+            )
         hid = str(item.get("hypothesis_id") or item.get("id") or "")
         if not hid:
             raise HypothesisError(f"{path.name}: a hypothesis has no hypothesis_id")
-        paths = tuple(_path_from_dict(p, hid) for p in item.get("paths", ()))
+        if hid in seen_ids:
+            raise HypothesisError(
+                f"{path.name}: hypothesis_id {hid!r} is used twice. Scores, ranks and "
+                "probabilities are keyed on the id, so two hypotheses cannot share one."
+            )
+        seen_ids.add(hid)
+        paths = tuple(_path_from_dict(p, hid) for p in item.get("paths") or ())
         if not paths:
             raise HypothesisError(f"{hid}: a hypothesis is a set of paths and this one has none")
+        _reject_repeated_paths(paths, hid)
+        for p in item.get("predictions") or ():
+            if not isinstance(p, dict) or "tester_id" not in p:
+                raise HypothesisError(f"{hid}: a prediction needs a tester_id, got {p!r}")
+            _reject_repeated_paths(
+                tuple(_path_from_dict(q, hid) for q in p.get("paths") or ()), hid
+            )
+        testers = [str(p["tester_id"]) for p in item.get("predictions") or ()]
+        repeated = sorted({t for t in testers if testers.count(t) > 1})
+        if repeated:
+            raise HypothesisError(
+                f"{hid}: tester {', '.join(repeated)} is predicted more than once, which "
+                "would count that one observation several times in the likelihood."
+            )
         predictions = tuple(
             Prediction(
                 tester_id=str(p["tester_id"]),
-                paths=tuple(_path_from_dict(q, hid) for q in p.get("paths", ())),
+                paths=tuple(_path_from_dict(q, hid) for q in p.get("paths") or ()),
                 observed_total_cm=_cross_pair_cm(p, hid),
                 between=_cross_pair_between(p, hid),
             )
-            for p in item.get("predictions", ())
+            for p in item.get("predictions") or ()
         )
         if not predictions:
             raise HypothesisError(f"{hid}: no predictions, so nothing can be scored")

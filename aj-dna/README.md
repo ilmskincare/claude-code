@@ -60,14 +60,28 @@ heading with nothing under it.
 | Stage | What it does |
 |---|---|
 | `ingest` | Auto-detects nine source formats by header signature. Parses fixed-tail CSVs right-to-left so a comma inside a surname cannot shift every column after it. Aborts if the subject's own kits do not self-match at a parent/child-equivalent value. |
-| `phasing` | Reconstructs the known-side parent and partitions the match set. DRUID preferred, segment-union subtraction the fallback. X sharing on a paternal candidate is written to the conflict register as a contradiction, not reclassified. |
+| `phase` (checkpoint `phasing.json`) | Reconstructs the known-side parent and partitions the match set. DRUID preferred, segment-union subtraction the fallback. X sharing on a paternal candidate is written to the conflict register as a contradiction, not reclassified. |
 | `normalise` | Records which total was used and refuses to pool across platforms. Prefers Ancestry's unweighted total over the Timber-weighted one. Flags a divergence in longest segment, which is near-invariant across chips, as a conflict. |
 | `filter` | Applies the segment threshold, recomputes each match's figures from the retained segments where the segment data covers the match (ingested figures are kept, and logged as such, where it does not), computes the derived fields, assigns the confidence band, flags fully identical regions, and partitions into scored, degraded and background. |
 | `cluster` | Segment-overlap clustering only. Every group is PROVISIONAL until phase is established, because co-located segments may lie on different chromosome copies. |
 | `score` | Scores each hypothesis as a set of paths against the empirical Ashkenazi distribution or a Ped-sim simulation. Emits CONSISTENT, STRAINED or EXCLUDED with the range used and the path model assumed. |
 | `ydna` | Y-STR distances by marker level, haplogroup discriminating power in bits, Big Y branch position and TMRCA, and the surname test. Never averaged into an autosomal likelihood. |
-| `annotate` | Joins identity metadata, after scoring, to label results only. |
+| (annotation) | Not a command and it writes no checkpoint: identity metadata is joined to the output rows inside `score`, `ydna` and `report`, after scoring, to label results only. |
 | `report` | Ranked hypotheses with probabilities, the conflict register, and the Genealogical Proof Standard assessment. |
+
+Each checkpoint records the SHA-256 of the checkpoint it was built from. A stage
+refuses (exit 2) to read a chain in which an earlier stage has been re-run
+without the ones after it, so a changed input cannot be scored on stale figures.
+
+`ajdna conflicts` lists the conflict register; `ajdna conflicts --resolve N
+--resolution "the evidence"` marks one resolved in the checkpoint `score` reads
+(re-run `score` afterwards). A conflict about one match caps only the hypotheses
+that name that match (`report.match_scoped_conflict_categories`); one with an
+explicit `bears_on`, or of any other category, bears as before.
+
+Input that cannot be used (a missing or empty hypotheses file, an invalid
+hypothesis, a non-UTF-8 export, an input directory with nothing recognisable)
+is reported in one line with exit status 2.
 
 ## Paths from a pedigree
 
@@ -98,7 +112,8 @@ are unrelated, so its figures are the pedigree component of sharing only.
 
 `data/` holds versioned tables, each with a `.source.yaml` sidecar carrying its
 citation, retrieval date and interpretation notes. Nothing in the code
-hard-codes a published figure; the tests assert the shipped data against the
+hard-codes a published figure (the range-overlap sentence in the report is built
+from the relationship table in use); the tests assert the shipped data against the
 figures the specification prints.
 
 - **Relationship distributions**: Lara Diamond, Ashkenazic Shared DNA Survey,
@@ -162,6 +177,7 @@ module, the conflict register and the audit trail.
 | File | Contents |
 |---|---|
 | `paternal_pool.csv` | The post-phasing match set with every derived field and band |
+| `unphased_pool.csv` | Written only when phasing leaves NO paternal candidate: the UNASSIGNED matches the stage ran on instead (never a MATERNAL one). `paternal_pool.csv` is then empty, stderr carries a warning, the audit log a `pool_fallback` entry and every hypothesis reason a `POOL_FALLBACK` flag |
 | `hypotheses.csv` | Ranked positions, predicted against observed per tester, deltas, verdict, reason |
 | `background.csv` | Matches at the population floor, with the floor value computed and shown |
 | `clusters.csv` | Segment-overlap groups with provisional or confirmed status |
@@ -179,7 +195,8 @@ Every row carries provenance. A test asserts that none does not.
 python -m pytest
 ```
 
-253 tests covering every class the specification names: a fixture for each of
+The suite (run it for the current count; it is not restated here because a
+figure written into a README goes stale) covers every class the specification names: a fixture for each of
 the nine source formats including a comma-in-surname case, the reference tables
 against their source files, known relationship pairs recovering the published
 percentiles, the band boundaries at 14, 15 and 68 cM, a synthetic subject

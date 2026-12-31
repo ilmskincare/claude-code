@@ -19,11 +19,32 @@ from .clustering import Cluster, all_refusals
 from .conflicts import ConflictRegister
 from .hypothesis import Hypothesis
 from .litvak import LitvakModule
-from .missing import Missing, is_missing, render
+from .missing import Missing, is_missing, reason_of, render
 from .reference import BackgroundFloor, ReferenceSet
 from .scoring import HypothesisScore, probabilities
 from .types import Band, IdentityRecord, Match, Verdict
 from .ydna import BigYAssessment, HaplogroupAssessment, STRReport, SurnameTestResult
+
+
+#: A cell beginning with one of these is run as a formula by a spreadsheet.
+FORMULA_LEADERS = ("=", "+", "-", "@", "\t", "\r")
+
+
+def csv_safe(value: Any) -> Any:
+    """Neutralise a text cell a spreadsheet would execute as a formula.
+
+    Display names, surnames and places come from other people's profiles and
+    are written to CSV verbatim. One beginning ``=``, ``+``, ``-`` or ``@`` is
+    a formula to a spreadsheet, so it is prefixed with a single quote, which
+    makes it text. A plain number (a negative delta, say) is left alone.
+    """
+    if not isinstance(value, str) or not value.startswith(FORMULA_LEADERS):
+        return value
+    try:
+        float(value)
+    except ValueError:
+        return "'" + value
+    return value
 
 
 def _write_csv(path: Path, rows: Sequence[dict[str, Any]], columns: Sequence[str]) -> Path:
@@ -32,7 +53,7 @@ def _write_csv(path: Path, rows: Sequence[dict[str, Any]], columns: Sequence[str
         writer = csv.DictWriter(fh, fieldnames=list(columns), extrasaction="ignore")
         writer.writeheader()
         for row in rows:
-            writer.writerow({c: row.get(c, "BLANK") for c in columns})
+            writer.writerow({c: csv_safe(row.get(c, "BLANK")) for c in columns})
     return path
 
 
@@ -40,7 +61,26 @@ PATERNAL_POOL_COLUMNS = (
     "match_id", "kit_id", "platform", "total_cm", "total_cm_used", "total_cm_unweighted",
     "segment_count", "longest_segment_cm", "mean_segment_cm", "x_cm", "endogamy_signature",
     "side", "confidence_band", "fir_count", "fir_total_cm", "provenance",
+    # Spec 3.3: BLANK with a reason code. One ``field=REASON`` per BLANK cell of the row.
+    "blank_reasons",
 )
+
+#: The Match fields behind the columns that can be BLANK.
+_BLANKABLE = (
+    "total_cm_used", "total_cm_unweighted", "segment_count", "longest_segment_cm",
+    "mean_segment_cm", "x_cm", "endogamy_signature", "confidence_band", "fir_count",
+    "fir_total_cm",
+)
+
+
+def blank_reasons(match: Match) -> str:
+    """``field=REASON`` for every BLANK field of ``match``, or ``none``."""
+    parts = [
+        f"{name}={reason_of(getattr(match, name))}"
+        for name in _BLANKABLE
+        if is_missing(getattr(match, name))
+    ]
+    return "; ".join(parts) or "none"
 
 
 def match_row(match: Match) -> dict[str, Any]:
@@ -61,11 +101,14 @@ def match_row(match: Match) -> dict[str, Any]:
         "fir_count": render(match.fir_count),
         "fir_total_cm": render(match.fir_total_cm, places=2),
         "provenance": match.provenance.as_field(),
+        "blank_reasons": blank_reasons(match),
     }
 
 
-def write_paternal_pool(out_dir: Path, pool: Sequence[Match]) -> Path:
-    return _write_csv(out_dir / "paternal_pool.csv", [match_row(m) for m in pool], PATERNAL_POOL_COLUMNS)
+def write_paternal_pool(
+    out_dir: Path, pool: Sequence[Match], *, name: str = "paternal_pool.csv"
+) -> Path:
+    return _write_csv(out_dir / name, [match_row(m) for m in pool], PATERNAL_POOL_COLUMNS)
 
 
 BACKGROUND_COLUMNS = PATERNAL_POOL_COLUMNS + (
@@ -118,11 +161,12 @@ def write_clusters(out_dir: Path, clusters: Sequence[Cluster]) -> Path:
 
 
 HYPOTHESIS_COLUMNS = (
-    "hypothesis_id", "rank", "likelihood", "probability", "verdict", "reason", "backend",
+    "hypothesis_id", "rank", "likelihood", "tail_likelihood", "probability", "verdict",
+    "reason", "backend",
     "path_model", "relationship_read", "tester_id", "band", "weight", "observed_total_cm", "expected_total_range",
     "observed_longest_cm", "expected_longest_range", "delta_total_cm", "analytic_expected_cm",
     "percentile_total", "percentile_longest", "direction_total", "direction_longest",
-    "penalty_exponent", "excess_floored",
+    "penalty_exponent", "excess_floored", "tail_total", "tail_longest",
     "tester_score", "tester_note", "approximation", "conflicts", "sexes_complete", "provenance",
 )
 
@@ -141,6 +185,7 @@ def hypothesis_rows(
                     "hypothesis_id": score.hypothesis_id,
                     "rank": rank_index,
                     "likelihood": render(score.likelihood, places=6),
+                    "tail_likelihood": render(score.tail_likelihood, places=6),
                     "probability": render(probs.get(score.hypothesis_id), places=4),
                     "verdict": score.verdict.value,
                     "reason": score.reason,
@@ -157,6 +202,7 @@ def hypothesis_rows(
                     "hypothesis_id": score.hypothesis_id,
                     "rank": rank_index,
                     "likelihood": render(score.likelihood, places=6),
+                    "tail_likelihood": render(score.tail_likelihood, places=6),
                     "probability": render(probs.get(score.hypothesis_id), places=4),
                     "verdict": score.verdict.value,
                     "reason": score.reason,
@@ -193,6 +239,8 @@ def hypothesis_rows(
                         )
                         if flag
                     ) or "none",
+                    "tail_total": render(tester.tail_total, places=6),
+                    "tail_longest": render(tester.tail_longest, places=6),
                     "tester_score": render(tester.score, places=6),
                     "tester_note": tester.note,
                     "approximation": (
@@ -399,7 +447,14 @@ def gps_assessment(
         else:
             not_done.append(tag)
 
-    conflicts = register.bearing_on(score.hypothesis_id)
+    # The unresolved conflicts are the ones the score stage attached to this
+    # hypothesis (a conflict about one match bears on the hypotheses naming it).
+    attached = set(score.conflicts)
+    conflicts = [
+        c
+        for c in register.bearing_on(score.hypothesis_id)
+        if c.resolved or c.bears_on or f"{c.category}:{c.subject}" in attached
+    ]
     unresolved = [c for c in conflicts if not c.resolved]
     if unresolved:
         resolution = (
@@ -459,13 +514,36 @@ def gps_assessment(
 # --------------------------------------------------------------------------
 
 
-RANGE_OVERLAP_STATEMENT = (
-    "No single figure identifies a relationship. A second cousin averages about 229 cM "
-    "over a range of about 41 to 592 cM, and a match at 229 cM resolves to roughly 54 "
-    "per cent across one cluster of relationships and 35 per cent across another. This "
-    "engine therefore emits ranked hypotheses with probabilities and never a single "
-    "predicted relationship label."
-)
+def range_overlap_statement(reference: ReferenceSet) -> str:
+    """The range-overlap statement, built from the reference table in use.
+
+    It used to be a sentence of figures written into this module (a second
+    cousin at "about 229 cM over about 41 to 592 cM"), which matched no row of
+    the table the same report then scored against. Every figure below is read
+    from that table, so the statement cannot contradict the scores.
+    """
+    table = reference.relationships
+    anchor = table.get(str(table.source.get("range_overlap_anchor", "2C")))
+    mean = anchor.total.mean
+    others = [
+        row.relationship
+        for row in table.rows.values()
+        if row.relationship != anchor.relationship and row.total.contains(mean)
+    ]
+    overlap = (
+        f"A match at {mean:g} cM also lies inside the published range of "
+        f"{len(others)} other relationship(s) in the same table "
+        f"({', '.join(others)})."
+        if others
+        else f"No other row of the table contains {mean:g} cM."
+    )
+    return (
+        f"No single figure identifies a relationship. In the reference table used here "
+        f"({table.source_file.name}) {anchor.relationship} averages {mean:g} cM over a "
+        f"published range of {anchor.total.minimum:g} to {anchor.total.maximum:g} cM. "
+        f"{overlap} This engine therefore emits ranked hypotheses with probabilities "
+        f"and never a single predicted relationship label."
+    )
 
 
 #: What each reference table actually feeds, so a caveat about one of them
@@ -548,7 +626,7 @@ def report_header(config, reference: ReferenceSet, annotator: Annotator, seed: i
             "",
             "## Relationship ranges overlap",
             "",
-            RANGE_OVERLAP_STATEMENT,
+            range_overlap_statement(reference),
             "",
         ]
     )
@@ -574,7 +652,13 @@ def write_report(
     lines += [
         "",
         "Probabilities are relative to the hypotheses supplied, not to every pedigree "
-        "position that exists.",
+        "position that exists. The figure is each likelihood divided by the sum of the "
+        "likelihoods in this table: a normalised score built from penalised tail areas, "
+        "not a posterior probability, and it must not be quoted as the chance that a "
+        "hypothesis is true. The asymmetric penalty (docs/asymmetry.md) scores an "
+        "observation just under a relationship's mean well below one just over it, so "
+        "the ranking leans toward the more distant of two neighbouring relationships; "
+        "the verdict is decided separately, on the unpenalised tails.",
         "",
         "## Non-genetic discriminators used",
         "",

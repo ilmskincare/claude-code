@@ -95,6 +95,10 @@ class Segment:
     cm: float
     snp_count: int | Missing | None = None
     is_fir: bool = False
+    # Whether the file this row came from reports fully identical regions at all.
+    # False means ``is_fir`` is not a measurement: the export has no such column,
+    # so "not FIR" was never stated (spec 3.3).
+    fir_reported: bool = True
 
     @property
     def is_x(self) -> bool:

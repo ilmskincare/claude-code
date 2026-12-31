@@ -4,6 +4,13 @@
 version: "1.0"
 
 genome:
+  # The two-copy genome length of the ANALYTIC expectation (coefficient x this),
+  # i.e. a 3,400 cM map per copy. The exploratory gene drop does not use it: it
+  # runs on genedrop.chromosome_lengths_cm, which sums to 3,536 cM per copy
+  # (7,072 for two). The same relationship therefore differs by 4 per cent
+  # between an analytic column and a simulated one before any segment threshold
+  # (first cousins: 850.0 against 884.0). pedigree_paths.csv names the scale of
+  # each column (expected_cm_scale, sim_map_cm) so the two are not read as one.
   total_cm: 6800
 
 paths:
@@ -38,6 +45,15 @@ ingest:
   # that may be partial (spec 3.3).
   segment_files_are_complete: false
   longest_segment_tolerance_cm: 0.5
+  # Where a match's supplied autosomal segment count equals the count its
+  # platform reported, the filter rebuilds its total from those segments. If the
+  # stated total and the sum of those segments differ by more than this fraction
+  # of the stated total they do not describe the same match: a conflict is
+  # registered and the stated figures are kept rather than overwritten. Shipped
+  # at the same envelope as normalise.expected_total_cm_delta_fraction; with the
+  # counts agreeing the two should really agree to rounding, so tighten it if
+  # your exports allow.
+  total_segment_sum_tolerance_fraction: 0.35
 
   fixed_tail_columns:
     gedmatch_one_to_many: 7
@@ -127,11 +143,26 @@ scoring:
   # asymmetry can be reversed without a code change; see docs/asymmetry.md.
   penalty_predicted_above_observed: 3.0
   penalty_predicted_below_observed: 1.0
+  # The three thresholds below are TAIL PROBABILITIES. They are compared with a
+  # statistic's one-sided tail BEFORE the penalty exponent (and with the
+  # likelihood rebuilt from those tails), never with the penalised component:
+  # 0.02 against tail ** 3 excluded every shortfall in the lowest 27 per cent
+  # of its own distribution (0.271 ** 3 = 0.02), so a TRUE hypothesis was
+  # EXCLUDED a quarter to a half of the time, and nothing below the mean could
+  # read CONSISTENT (0.5 ** 3 = 0.125 < 0.20). The exponents rank hypotheses;
+  # these decide the verdict. A true hypothesis is now excluded on a shortfall
+  # about verdict_excluded_max_likelihood of the time per statistic scored.
   verdict_consistent_min_likelihood: 0.20
   verdict_excluded_max_likelihood: 0.02
-  # A component below this is not averaged with the other statistic: one
+  # A statistic whose tail is below this is not averaged with the other one: an
   # observation the path model cannot produce is not offset by one it can.
   component_veto: 0.02
+  # A published row built on fewer submissions than this does not have a
+  # minimum that is a bound: the smallest of nine great-grandparent pairs is
+  # under-run by about one genuine pair in eight. Below it a shortfall tail is
+  # held at the resolution limit 1 / (n + 1) instead of scoring a fatal 0.0.
+  # Rows at or above it, and interpolated rows with no n, keep the hard bound.
+  hard_bounds_min_n: 100
   # Spec 6.2 / 6.5 item 5, the excess side only. An observation at or beyond the
   # PUBLISHED MAXIMUM has an upper tail of exactly zero under the min/mean/max
   # CDF. Background relatedness and undiscovered paths only ever add sharing, so
@@ -180,6 +211,13 @@ genedrop:
                           175, 126, 120, 133, 131, 129, 124, 110, 108, 63, 71]
   # Segments shorter than this are not counted, as on a match list.
   min_segment_cm: 8.0
+  # A path set whose coefficients sum to more than this (closer than second
+  # cousins, 2 ** -5) gets a LONGEST_NOT_COMPARABLE note when its longest segment
+  # is scored on the gene drop: the simulation has whole chromosomes up to
+  # 286 cM, a match list breaks long segments at coverage gaps, and the survey's
+  # mean longest segment is 6 to 16 cM SHORTER than the simulated one for first
+  # cousins and closer. Totals are unaffected.
+  longest_comparable_max_coefficient: 0.03125
   replicates: 2000
 
 simulate:
@@ -196,6 +234,10 @@ simulate:
     interference_sd_reduction: 0.104
     sex_specific_map_sd_increase: 0.042
     female_to_male_crossover_ratio: 1.6
+    # NOT VERIFIED against the paper, and read by no code (the two figures appear
+    # only in a docstring). The abstract of Caballero et al. 2019 gives the
+    # sixth-cousin range as 9.0 to 13.1 per cent; 0.128 is the figure in this
+    # engine's specification. Check both against the paper before relying on them.
     sixth_cousin_any_ibd_all_female: 0.128
     sixth_cousin_any_ibd_male_descent: 0.0905
 
@@ -281,3 +323,17 @@ report:
   # Spec 8.3: a hypothesis carrying an unresolved conflict may not be emitted
   # as CONSISTENT, whatever its likelihood.
   conflict_blocks_consistent: true
+  # Conflict categories that are about ONE match. Registered without an explicit
+  # hypothesis, such a conflict caps only the hypotheses that name that match as
+  # a tester; every other category, and any conflict attached to a hypothesis
+  # by name, still bears on every hypothesis it always did.
+  match_scoped_conflict_categories:
+    - X_CHROMOSOME_CONTRADICTION
+    - FIR_IN_DISTANT_MATCH
+    - PLATFORM_DISAGREEMENT
+    - STATED_RELATIONSHIP_INCONSISTENT
+    - FILE_PAIRING
+    - SEGMENT_DISAGREES_WITH_STATED_LONGEST
+    - TOTAL_DISAGREES_WITH_SEGMENT_SUM
+    - DUPLICATE_MATCH_ID
+    - X_ONLY_MATCH

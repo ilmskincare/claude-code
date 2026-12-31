@@ -727,7 +727,10 @@ def test_the_smallest_replicate_is_not_a_fatal_bound(config):
     """Below the sample minimum the component used to be exactly 0.0, on 50 replicates
     but not on 2,000. It is the resolution limit of the replicates, to the penalty."""
     penalty = config.float_("scoring.penalty_predicted_above_observed")
-    for replicates in (40, 400):
+    # 60, not 40: forty replicates resolve a tail no finer than 1/41 = 2.4 per cent,
+    # which is above the 2 per cent exclusion threshold now that it is compared with
+    # the tail and not the tail cubed, so they cannot exclude on a shortfall at all.
+    for replicates in (60, 400):
         dist, run = _excess_and_shortfall(config, replicates)
         out = run(min(dist.totals) - 25.0)
         (row,) = out.testers

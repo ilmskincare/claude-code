@@ -409,6 +409,7 @@ def _segment_parser(fmt: str, platform: Platform) -> Callable[[Path, str, Any], 
                     snp_count=parse_optional_int(_col(row, "snps", "matchingsnps", "snpcount")),
                     is_fir=(_col(row, "fir", "fullyidentical") or "").strip().lower()
                     in ("true", "yes", "1", "fir"),
+                    fir_reported=_col(row, "fir", "fullyidentical") is not None,
                 )
             )
         return out

@@ -31,6 +31,10 @@ class FilePairingError(RuntimeError):
     """Raised when a subject's own kits do not self-match (spec 4.1)."""
 
 
+class IngestError(RuntimeError):
+    """Raised when the input directory gives the pipeline nothing to work on."""
+
+
 def ingest_directory(
     in_dir: Path,
     config,
@@ -42,6 +46,8 @@ def ingest_directory(
 ) -> Dataset:
     dataset = Dataset()
     segment_maps: list[dict[str, list[Segment]]] = []
+    if not in_dir.is_dir():
+        raise IngestError(f"input directory {in_dir} does not exist or is not a directory")
     files = sorted(p for p in in_dir.iterdir() if p.is_file())
     recognised = 0
 
@@ -112,6 +118,17 @@ def ingest_directory(
         else:  # pragma: no cover - SIGNATURES and parsers are kept in step
             raise UnknownFormat(f"{fmt} has a signature but no parser")
 
+    if recognised == 0:
+        # Every later stage would otherwise run to completion on nothing and exit 0.
+        message = (
+            f"no file in {in_dir} was recognised ({len(files)} seen). Nothing was "
+            f"ingested, so there is nothing to phase, filter or score. See the "
+            f"ingest_skip entries in the audit log for the headers each file carried."
+        )
+        audit.record("ingest_assertion", name="files_recognised", status="FAILED", detail=message)
+        raise IngestError(message)
+
+    dataset.matches = _drop_repeated_ids(dataset.matches, audit, register)
     dataset.matches = list(
         _attach_segments(dataset.matches, segment_maps, audit, config, register)
     )
@@ -126,8 +143,86 @@ def ingest_directory(
     assert_self_match(
         dataset, subject_kit_ids, config, audit, kit_id=kit_id, register=register
     )
+    _remove_subject_rows(dataset, subject_kit_ids, kit_id, audit)
+    dataset.meta["ingest"]["matches"] = len(dataset.matches)
+    if not dataset.matches and not dataset.ystr and not dataset.bigy:
+        audit.record(
+            "ingest_warning",
+            name="no_records",
+            detail=(
+                f"{recognised} file(s) recognised but they hold no match, Y-STR or Big Y "
+                f"row (header-only files?)"
+            ),
+        )
     audit.stage("ingest", inputs=str(in_dir), outputs=dataset.meta["ingest"])
     return dataset
+
+
+def _drop_repeated_ids(
+    matches: Sequence[Match], audit: AuditLog, register: ConflictRegister | None
+) -> list[Match]:
+    """One row per match id per platform; a repeat is a conflict, not a second match.
+
+    Every later stage keys on the match id, so two rows with one id are one
+    match with two contradictory sets of figures, and whichever happened to be
+    read last was the one scored. The first row is kept, the repeat is set
+    aside, and the contradiction is registered against that match so no
+    hypothesis naming it can read CONSISTENT until it is resolved.
+    """
+    seen: dict[tuple[str, str], Match] = {}
+    out: list[Match] = []
+    for match in matches:
+        key = (match.platform.value, match.match_id)
+        first = seen.get(key)
+        if first is None:
+            seen[key] = match
+            out.append(match)
+            continue
+        detail = (
+            f"match id {match.match_id} appears more than once on {match.platform.value}: "
+            f"{first.total_cm:g} cM kept (first row read), {match.total_cm:g} cM set aside. "
+            f"Remove the stale row or correct the id."
+        )
+        audit.record(
+            "ingest_duplicate_match_id",
+            match_id=match.match_id,
+            platform=match.platform.value,
+            kept_total_cm=first.total_cm,
+            set_aside_total_cm=match.total_cm,
+        )
+        if register is not None:
+            register.add(Category.DUPLICATE_MATCH, match.match_id, detail, stage="ingest")
+    return out
+
+
+def _remove_subject_rows(
+    dataset: Dataset, subject_kit_ids: Sequence[str], kit_id: str | None, audit: AuditLog
+) -> None:
+    """Take the subject's own rows out of the match set once they have been checked.
+
+    A subject's second kit matches him at a parent/child-equivalent value. It
+    passed the self-match assertion because it IS him; left in the match set it
+    was phased, banded RELIABLE and written to the paternal pool as his closest
+    paternal relative. The same goes for a kit's own row in its own list.
+    """
+    own = set(subject_kit_ids)
+    if kit_id is not None:
+        own.add(kit_id)
+    removed = [m for m in dataset.matches if m.match_id in own]
+    if not removed:
+        return
+    dataset.matches = [m for m in dataset.matches if m.match_id not in own]
+    for match in removed:
+        audit.rejection(
+            match.match_id,
+            reason=(
+                f"the subject's own kit ({match.total_cm:g} cM self-match); checked by the "
+                f"self-match assertion and removed from the match set"
+            ),
+            path_model="not scored; a person is not their own relative",
+            stage="ingest",
+        )
+    dataset.meta.setdefault("ingest", {})["subject_rows_removed"] = [m.match_id for m in removed]
 
 
 def _attach_segments(
